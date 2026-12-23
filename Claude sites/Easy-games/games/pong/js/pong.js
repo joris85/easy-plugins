@@ -57,6 +57,8 @@
             an edge to send it away steeply, hit it flat in the middle to keep it fast and low.</li>
         <li>Every paddle hit speeds the ball up a little, so long rallies get frantic.</li>
       </ul>
+      <p><b>Keys:</b> left paddle <b>W</b> and <b>S</b>, right paddle the <b>up</b> and <b>down</b> arrows.
+         Against the CPU both sets move your paddle. <b>R</b> twice restarts, <b>Escape</b> pauses.</p>
       <p>The CPU is not a perfect tracker. It has a reaction delay and aims slightly
          off, and both get tighter as you raise the difficulty.</p>`
   });
@@ -100,6 +102,10 @@
   /* ---------- simulation ---------- */
 
   function update(dt) {
+    if (left) {       // the hit glow fades through the serve too
+      left.flash = Math.max(0, left.flash - dt * 4);
+      right.flash = Math.max(0, right.flash - dt * 4);
+    }
     if (state === 'serve') {
       serveTimer -= dt * 1000;
       movePaddles(dt);
@@ -121,9 +127,6 @@
 
     trail.push({ x: ball.x, y: ball.y });
     if (trail.length > 12) trail.shift();
-
-    left.flash = Math.max(0, left.flash - dt * 4);
-    right.flash = Math.max(0, right.flash - dt * 4);
   }
 
   function stepBall(dt) {
@@ -173,15 +176,16 @@
     // rising note when the human scores, the fall when they concede.
     if (mode === 'cpu' && scorer === left) Sfx.pickup(); else Sfx.die();
     serveDir = scorer === left ? 1 : -1;
-    updateHud();
     const other = scorer === left ? right : left;
-    if (scorer.score >= CFG.target && scorer.score - other.score >= 2) { over(scorer); return; }
+    if (scorer.score >= CFG.target && scorer.score - other.score >= 2) { updateHud(); over(scorer); return; }
     serve();
+    updateHud();            // after the serve, so the Rally box starts the point at 0
   }
 
   function over(win) {
     winner = win;
     state = 'over';
+    trail = [];
     Sfx.win();
     const human = mode === 'cpu' ? left : null;
     const title = mode === 'cpu'
@@ -210,8 +214,9 @@
     if (mode === 'cpu') {
       if (Input.held('ArrowUp')) ld -= 1;
       if (Input.held('ArrowDown')) ld += 1;
-      if (Touch.dir.dy) ld = Touch.dir.dy;
     }
+    if (Touch.dir.dy) ld = Touch.dir.dy;
+    ld = clamp(ld, -1, 1);          // W and the up arrow together are still one paddle speed
     left.y = clamp(left.y + ld * CFG.paddleSpeed * dt, half, H - half);
 
     if (right.isCpu) cpuMove(dt);
@@ -219,6 +224,7 @@
       let rd = 0;
       if (Input.held('ArrowUp')) rd -= 1;
       if (Input.held('ArrowDown')) rd += 1;
+      if (Touch.p2.dir.dy) rd = Touch.p2.dir.dy;    // two players on one phone
       right.y = clamp(right.y + rd * CFG.paddleSpeed * dt, half, H - half);
     }
   }
@@ -262,7 +268,10 @@
 
   /* ---------- touch ---------- */
 
-  Touch.mount(Shell.els.touchpad, { dpad: true, axis: 'y' });
+  function mountTouch() {
+    Touch.mount(Shell.els.touchpad, { dpad: true, axis: 'y', players: mode === 'duel' ? 2 : 1 });
+  }
+  mountTouch();
   Touch.drag(Shell.els.stageWrap, (nx, ny) => {
     if (state === 'menu') return;
     const half = CFG.paddleH / 2;
@@ -272,7 +281,8 @@
   });
 
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyR' && state !== 'menu') start();
+    if (e.code === 'KeyR' && !e.repeat && state !== 'menu')
+      Shell.askRestart(state !== 'over' && left.score + right.score > 0, start);
   });
 
   /* ---------- drawing ---------- */
@@ -324,6 +334,9 @@
     if (state === 'serve') {
       ctx.fillStyle = 'rgba(255,255,255,.8)';
       ctx.font = '600 20px system-ui, sans-serif';
+      ctx.fillStyle = '#141a29';                     // a gap in the centre line for the words
+      ctx.fillRect(W / 2 - 62, H * 0.72 - 18, 124, 36);
+      ctx.fillStyle = 'rgba(255,255,255,.8)';
       ctx.fillText('Serving...', W / 2, H * 0.72);
     }
   }
@@ -357,6 +370,10 @@
   /* ---------- menu ---------- */
 
   function showMenu() {
+    mountTouch();                      // one pad against the CPU, one each for a duel
+    Shell.foot(mode === 'cpu'
+      ? 'Your paddle <b>W</b> <b>S</b> or the <b>arrow keys</b> &middot; on a phone drag or use the pad'
+      : 'Left paddle <b>W</b> <b>S</b> &middot; right paddle <b>up</b> <b>down</b> &middot; on a phone each drags their own half or uses their pad');
     state = 'menu';
     left = makePaddle(38, false);
     right = makePaddle(W - 38 - CFG.paddleW, true);
@@ -373,7 +390,8 @@
         </div></div>
         ${mode === 'cpu' ? `<div class="rowBetween"><span>Difficulty</span><div class="seg">${
           Object.keys(LEVELS).map((k) => `<button data-act="level" data-k="${k}" class="${level === k ? 'on' : ''}">${LEVELS[k].label}</button>`).join('')
-        }</div></div>` : '<div class="rowBetween"><span>Left player</span><b style="color:var(--text)">W and S</b></div>'}
+        }</div></div>` : ''}
+        <div class="rowBetween"><span>${mode === 'cpu' ? 'You, on the left' : 'Left player'}</span><b style="color:var(--text)">${mode === 'cpu' ? 'W S or arrow keys' : 'W and S'}</b></div>
         <div class="rowBetween"><span>Right player</span><b style="color:var(--text)">${mode === 'cpu' ? 'CPU' : 'Up and Down'}</b></div>`,
       buttons: [{ label: 'Play', act: 'again', primary: true }]
     });
