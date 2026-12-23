@@ -1,7 +1,7 @@
 'use strict';
 // Loads the REAL tanks / rocks / bomber files against stubs. Self-check: node h.js
 const fs = require('fs'), path = require('path'), crypto = require('crypto'), cp = require('child_process');
-const ROOT = process.env.EG_ROOT || (fs.existsSync(path.resolve(__dirname, '../../shared')) ? path.resolve(__dirname, '../..') : '/Users/jorisstolker/Sites/Claude sites/Easy-games');
+const ROOT = process.env.EG_ROOT || path.resolve(__dirname, '../..');
 const B = ROOT + '/games/bomber/js/';
 const FILES = { tanks: ROOT + '/games/tanks/js/tanks.js', rocks: ROOT + '/games/rocks/js/rocks.js' };
 const BOMBER = ['config', 'arena', 'player', 'bot', 'render', 'ui', 'game'].map((f) => B + f + '.js');
