@@ -50,7 +50,7 @@
     name: 'Rocks',
     width: W, height: H, max: 860, pad: 240,
     tools: ['sound', 'pause', 'help'],
-    foot: '<b>Left</b> and <b>right</b> turn &middot; <b>up</b> thrusts &middot; <b>space</b> fires &middot; <b>shift</b> jumps',
+    foot: '<b>Left</b> and <b>right</b> turn &middot; <b>up</b> thrusts &middot; <b>space</b> fires &middot; <b>shift</b> jumps &middot; A, D and W work too',
     rules: `
       <ul>
         <li>Large rocks score 20 and split into two mediums. Mediums score 50 and
@@ -77,11 +77,12 @@
 
   /* ---------- helpers ---------- */
 
+  /* The field wraps exactly at its edges, and anything crossing an edge is
+     drawn on both sides (eachCopy). It used to wrap 30 px outside the screen:
+     a ship or a rock could sit out there unseen, and they still collided. */
   function wrap(o) {
-    if (o.x < -30) o.x += W + 60;
-    if (o.x > W + 30) o.x -= W + 60;
-    if (o.y < -30) o.y += H + 60;
-    if (o.y > H + 30) o.y -= H + 60;
+    o.x = ((o.x % W) + W) % W;
+    o.y = ((o.y % H) + H) % H;
   }
 
   /** Distance that respects the wrapping playfield. */
@@ -90,6 +91,21 @@
     if (dx > W / 2) dx = W - dx;
     if (dy > H / 2) dy = H - dy;
     return Math.hypot(dx, dy);
+  }
+
+  /** The saucer does not wrap, it flies in and out, so it is measured straight. */
+  const plain = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+  /** Call fn at every place an object of radius r shows: itself, plus the far
+      side of any edge it is crossing. */
+  function eachCopy(o, r, fn) {
+    for (const ox of [0, -W, W]) {
+      if (o.x + ox < -r || o.x + ox > W + r) continue;
+      for (const oy of [0, -H, H]) {
+        if (o.y + oy < -r || o.y + oy > H + r) continue;
+        fn(o.x + ox, o.y + oy);
+      }
+    }
   }
 
   function makeRock(kind, x, y) {
@@ -132,13 +148,14 @@
     wave++;
     const count = Math.min(12, 4 + (wave - 1) * 2);
     for (let i = 0; i < count; i++) {
-      // Spawn away from the middle so nothing lands on the ship.
+      // Spawn away from the ship, wherever it is: it is only in the middle
+      // for the first wave.
       let x, y, guard = 0;
       do {
         x = Math.random() * W;
         y = Math.random() * H;
         guard++;
-      } while (guard < 60 && Math.hypot(x - W / 2, y - H / 2) < 190);
+      } while (guard < 60 && dist({ x, y }, ship) < 190);
       rocks.push(makeRock('large', x, y));
     }
     if (wave > 1) { Shell.banner('Wave ' + wave); Sfx.roundStart(); }
@@ -151,6 +168,7 @@
     if (state === 'dead') {
       deadTimer -= dt * 1000;
       stepWorld(dt);
+      collide();              // shots already in flight still count
       if (deadTimer <= 0) {
         if (lives <= 0) gameOver();
         // Wait for the middle to clear before putting the new ship there, up to
@@ -162,8 +180,11 @@
     if (state !== 'play') return;
 
     controlShip(dt);
-    stepWorld(dt);
-    collide();
+    // A shot covers 28 px in a 1/20 s frame and a small rock is 26 across, so
+    // on a slow screen shots went straight through. Never step further than 1/59 s.
+    const n = Math.ceil(dt * 59);
+    for (let i = 0; i < n && state === 'play'; i++) { stepWorld(dt / n); collide(); }
+    if (state !== 'play') return;
 
     if (!rocks.length && !saucer) nextWave();
   }
@@ -208,8 +229,14 @@
   }
 
   function hyperspace() {
-    ship.x = 40 + Math.random() * (W - 80);
-    ship.y = 40 + Math.random() * (H - 80);
+    // Somewhere random, but not inside a rock or the saucer: the one-in-four
+    // roll below is the gamble, the landing spot is not a second one.
+    let spot, guard = 0;
+    do {
+      spot = { x: 40 + Math.random() * (W - 80), y: 40 + Math.random() * (H - 80) };
+      guard++;
+    } while (guard < 40 && (rocks.some((r) => dist(spot, r) < r.r + 60) || (saucer && plain(spot, saucer) < 90)));
+    ship.x = spot.x; ship.y = spot.y;
     ship.vx = 0; ship.vy = 0;
     Sfx.kick();
     // One jump in four does not survive the trip.
@@ -257,7 +284,8 @@
     }
     saucer.x += saucer.vx * dt;
     saucer.y += saucer.vy * dt;
-    if (saucer.y < 40 || saucer.y > H - 40) saucer.vy = -saucer.vy;
+    if (saucer.y < 40) saucer.vy = Math.abs(saucer.vy);
+    if (saucer.y > H - 40) saucer.vy = -Math.abs(saucer.vy);
 
     saucer.turnIn -= dt * 1000;
     if (saucer.turnIn <= 0) {
@@ -310,7 +338,7 @@
         if (dist(b, rocks[j]) < rocks[j].r) { bullets.splice(i, 1); splitRock(j); done = true; }
       }
       if (done) continue;
-      if (saucer && dist(b, saucer) < saucer.r + 4) {
+      if (saucer && plain(b, saucer) < saucer.r + 4) {
         bullets.splice(i, 1);
         addScore(saucer.small ? 1000 : 200);
         boom(saucer.x, saucer.y, saucer.small ? 14 : 22, '#ff5470');
@@ -328,7 +356,7 @@
     for (const b of saucerBullets) {
       if (dist(ship, b) < CFG.shipR) { explodeShip(); return; }
     }
-    if (saucer && dist(ship, saucer) < saucer.r + CFG.shipR * 0.7) {
+    if (saucer && plain(ship, saucer) < saucer.r + CFG.shipR * 0.7) {
       boom(saucer.x, saucer.y, 18, '#ff5470');
       saucer = null;
       saucerTimer = 14000;
@@ -414,7 +442,7 @@
     }
     ctx.globalAlpha = 1;
 
-    for (const r of rocks) drawRock(r);
+    for (const r of rocks) eachCopy(r, r.r * 1.25, (x, y) => drawRock(r, x, y));
     if (saucer) drawSaucer(saucer);
 
     ctx.fillStyle = '#ffd775';
@@ -429,12 +457,12 @@
     }
     ctx.globalAlpha = 1;
 
-    if (state === 'play') drawShip();
+    if (state === 'play') eachCopy(ship, 20, drawShip);
   }
 
-  function drawRock(r) {
+  function drawRock(r, x0, y0) {
     ctx.save();
-    ctx.translate(r.x, r.y);
+    ctx.translate(x0, y0);
     ctx.rotate(r.rot);
     ctx.strokeStyle = '#aab6d4';
     ctx.lineWidth = 2;
@@ -472,11 +500,11 @@
     ctx.restore();
   }
 
-  function drawShip() {
+  function drawShip(x0, y0) {
     const blink = Loop.time * 1000 < ship.invuln && Math.floor(Loop.time * 1000 / 90) % 2 === 0;
     if (blink) return;
     ctx.save();
-    ctx.translate(ship.x, ship.y);
+    ctx.translate(x0, y0);
     ctx.rotate(ship.ang);
     ctx.strokeStyle = '#e8edfa';
     ctx.fillStyle = 'rgba(232,237,250,.12)';
@@ -489,7 +517,7 @@
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-    if (ship.thrusting && Math.floor(performance.now() / 60) % 2 === 0) {
+    if (ship.thrusting && Math.floor(Loop.time * 1000 / 60) % 2 === 0) {
       ctx.strokeStyle = '#ffb02e';
       ctx.beginPath();
       ctx.moveTo(-7, -5);
@@ -512,7 +540,8 @@
     Shell.readouts([{ label: 'Best score', value: Scores.label('rocks') }]);
     Shell.startCard({
       blurb: 'No friction, no brakes, four shots at a time.',
-      extra: `<div class="rowBetween"><span>Rock values</span><b style="color:var(--text)">20 / 50 / 100</b></div>
+      extra: `<div class="rowBetween"><span>Keys</span><b style="color:var(--text)">arrows or A D W &middot; space &middot; shift</b></div>
+              <div class="rowBetween"><span>Rock values</span><b style="color:var(--text)">20 / 50 / 100</b></div>
               <div class="rowBetween"><span>Saucers</span><b style="color:var(--text)">200 and 1000</b></div>
               <div class="rowBetween"><span>Hyperspace</span><b style="color:var(--text)">fails 1 time in 4</b></div>`,
       buttons: [{ label: 'Play', act: 'again', primary: true }]
@@ -525,7 +554,11 @@
 
   window.addEventListener('keydown', (e) => {
     if (e.code === 'Space') e.preventDefault();
-    if (e.code === 'KeyR' && state !== 'menu') start();
+    if (e.code === 'Enter' && !e.repeat && (state === 'menu' || state === 'over') && !Loop.paused) {
+      const b = Shell.els.overlay.querySelector('[data-act="again"]');
+      if (b) b.click();
+    }
+    if (e.code === 'KeyR' && !e.repeat && state !== 'menu') Shell.askRestart(state !== 'over' && score > 0, start);
   });
 
   Loop.start(update, draw, { pauseOnHide: false });
