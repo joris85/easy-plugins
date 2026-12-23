@@ -45,7 +45,7 @@
   ];
 
   const LEVELS = {
-    easy:   { think: 320, aimErr: 0.20, fireChance: 0.35, dodge: 0.5,  mineChance: 0.10, label: 'Easy' },
+    easy:   { think: 450, aimErr: 0.30, fireChance: 0.35, dodge: 0.5,  mineChance: 0.10, label: 'Easy' },
     normal: { think: 180, aimErr: 0.09, fireChance: 0.7,  dodge: 0.85, mineChance: 0.20, label: 'Normal' },
     hard:   { think: 100, aimErr: 0.03, fireChance: 0.95, dodge: 1.0,  mineChance: 0.30, label: 'Hard' }
   };
@@ -67,7 +67,7 @@
   let grid;
   let tanks = [], shells = [], mines = [], particles = [];
   let state = 'menu';           // menu | freeze | play | roundover | matchover
-  let timer = 0, shake = 0;
+  let timer = 0, shake = 0, roundNo = 0;
 
   Shell.mount({
     name: 'Tanks',
@@ -81,9 +81,10 @@
         <li>Only five of your shells can be in the air at a time, and there is a
             short delay between shots.</li>
         <li>Brick walls are destroyed by anything that hits them. Steel never is.</li>
-        <li><b>Mines</b> sit for three seconds then blow a hole a tile and a half
-            wide, taking bricks and tanks with them. Two at a time.</li>
-        <li>Last tank running takes the round. First to ${CFG.target} wins.</li>
+        <li><b>Mines</b> sit for three seconds, then take every brick and every
+            tank within a tile and a half, in all directions. Two at a time.</li>
+        <li>Each time a tank is destroyed, every tank still running scores a
+            point. First to ${CFG.target} wins; a tie at the top plays on.</li>
       </ul>
       <p>The bank shot is the point. If someone is hiding behind steel, the angle
          off the wall beside them is usually open.</p>`
@@ -92,6 +93,10 @@
   Input.init();
   Input.claim(['KeyR', 'Enter']);
   const ctx = Shell.ctx;
+
+  // Game time in milliseconds. Fire delays, bot thinking and fades ran on the
+  // wall clock, so they kept counting through a pause.
+  const clock = () => Loop.time * 1000;
 
   const idx = (cx, cy) => cy * COLS + cx;
   const tileAt = (cx, cy) => (cx < 0 || cy < 0 || cx >= COLS || cy >= ROWS) ? T.STEEL : grid[idx(cx, cy)];
@@ -111,7 +116,7 @@
     for (let y = 2; y < ROWS - 2; y++) {
       for (let x = 2; x < COLS - 2; x++) {
         const r = Math.random();
-        if ((x % 4 === 0 && y % 3 === 0) || r < 0.05) grid[idx(x, y)] = T.STEEL;
+        if ((Math.min(x, COLS - 1 - x) % 4 === 0 && Math.min(y, ROWS - 1 - y) % 3 === 0) || r < 0.05) grid[idx(x, y)] = T.STEEL;
         else if (r < 0.20) grid[idx(x, y)] = T.BRICK;
       }
     }
@@ -133,7 +138,7 @@
       i, col: COLORS[i], isCpu: slot.type === 'cpu', level: slot.level,
       x: 0, y: 0, ang: 0, alive: true, deathAt: 0, score: 0,
       lastFire: 0, minesOut: 0, tread: 0,
-      bot: { think: 0, aim: null, flee: null, wander: Math.random() * 6.283 }
+      bot: { think: 0, tries: 0, bored: 0, aim: null, flee: null, wander: Math.random() * 6.283 }
     };
   }
 
@@ -141,16 +146,18 @@
     tanks = [];
     slots.forEach((s, i) => { if (s.type !== 'off') tanks.push(makeTank(i, s)); });
     for (const t of tanks) t.score = 0;
+    roundNo = 0;
     startRound();
   }
 
   function startRound() {
+    roundNo++;
     buildArena();
     shells = []; mines = []; particles = [];
     tanks.forEach((t) => {
       const s = SPAWN[t.i];
       t.x = s.x * TILE; t.y = s.y * TILE; t.ang = s.a;
-      t.alive = true; t.lastFire = 0; t.minesOut = 0;
+      t.alive = true; t.lastFire = -1e9; t.minesOut = 0;
       t.bot.think = 0;
     });
     state = 'freeze';
@@ -200,7 +207,7 @@
   /* ---------- shells ---------- */
 
   function fire(t) {
-    const now = performance.now();
+    const now = clock();
     if (now - t.lastFire < CFG.fireDelay) return false;
     if (shells.filter((s) => s.owner === t.i).length >= CFG.maxShells) return false;
     t.lastFire = now;
@@ -313,7 +320,7 @@
       }
     }
     for (const t of tanks) {
-      if (t.alive && Math.hypot(t.x - m.x, t.y - m.y) <= CFG.mineRadius) kill(t, m.owner);
+      if (t.alive && Math.hypot(t.x - m.x, t.y - m.y) <= CFG.mineRadius) doomed.push(t);
     }
     // Chain into other mines.
     for (const other of mines) {
@@ -373,7 +380,7 @@
         hit = t;
         break;
       }
-      if (hit) { shells.splice(i, 1); kill(hit, s.owner); continue; }
+      if (hit) { shells.splice(i, 1); doomed.push(hit); continue; }
       const own = tanks.find((t) => t.i === s.owner);
       if (!s.armed && (!own || Math.hypot(own.x - s.x, own.y - s.y) > CFG.tankR + CFG.shellR + 2)) s.armed = true;
     }
@@ -383,6 +390,8 @@
       if (mines[i].fuse <= 0) { const m = mines[i]; mines.splice(i, 1); blowMine(m); }
     }
 
+    killAll(doomed);
+    doomed = [];
     stepParticles(dt);
   }
 
@@ -397,25 +406,38 @@
   }
 
   function humanControl(t, dt) {
-    const d = Input.dirFor(t.i);
     const b = Input.bindings[t.i];
-    let turn = d.dx, drive = -d.dy;
-    if (t.i === tanks[0].i && !tanks[0].isCpu) {
+    // Turn and drive together when both keys are down; dirFor gives only the last one.
+    const on = (code) => Input.held(code) ? 1 : 0;
+    let turn = on(b.right) - on(b.left), drive = on(b.up) - on(b.down);
+    // The touch controls belong to the first human, whichever colour that is.
+    const thumbs = t === tanks.find((q) => !q.isCpu);
+    if (thumbs) {
       if (Touch.dir.dx) turn = Touch.dir.dx;
       if (Touch.dir.dy) drive = -Touch.dir.dy;
     }
     driveTank(t, turn, drive, dt);
-    if (Input.held(b.bomb) || (t.i === tanks[0].i && Touch.held.a)) fire(t);
-    if (Input.tapped(b.boom) || (t.i === tanks[0].i && Touch.tapped('b'))) dropMine(t);
+    if (Input.held(b.bomb) || (thumbs && Touch.held.a)) fire(t);
+    if (Input.tapped(b.boom) || (thumbs && Touch.tapped('b'))) dropMine(t);
   }
 
-  function kill(t, byWhom) {
-    if (!t.alive) return;
-    t.alive = false;
-    t.deathAt = performance.now();
-    boom(t.x, t.y, 30, t.col.body);
+  /** Everything destroyed in one step goes together, so two tanks caught by
+      the same mine, or shooting each other in the same frame, score nothing
+      off each other. It used to depend on their order in the list. */
+  let doomed = [];
+  function killAll(list) {
+    // The round is decided: a leftover mine or shell no longer takes the
+    // survivor right after the card said he survived.
+    if (state === 'roundover') return;
+    const victims = [...new Set(list)].filter((t) => t.alive);
+    if (!victims.length) return;
+    for (const t of victims) {
+      t.alive = false;
+      t.deathAt = clock();
+      boom(t.x, t.y, 30, t.col.body);
+    }
     Sfx.die();
-    for (const q of tanks) if (q.alive && q !== t) q.score++;
+    for (const q of tanks) if (q.alive) q.score += victims.length;
     updateHud();
   }
 
@@ -506,7 +528,7 @@
 
   function botControl(t, dt) {
     const lv = LEVELS[t.level] || LEVELS.normal;
-    const now = performance.now();
+    const now = clock();
 
     if (now >= t.bot.think) {
       t.bot.think = now + lv.think * (0.85 + Math.random() * 0.3);
@@ -525,12 +547,30 @@
         if (r.hit === -1 || r.self) continue;
         if (!best || r.time < best.time) best = { ang, time: r.time, target: r.hit };
       }
-      if (best) t.bot.aim = best.ang + (Math.random() - 0.5) * 2 * lv.aimErr;
+      if (best && now >= t.bot.bored) t.bot.aim = best.ang + (Math.random() - 0.5) * 2 * lv.aimErr;
     }
 
     let turn = 0, drive = 0;
 
-    if (t.bot.flee) {
+    const mine = mines.find((m) => Math.hypot(t.x - m.x, t.y - m.y) < CFG.mineRadius + CFG.tankR);
+    if (mine) {
+      // Get off any mine first: bots used to stop on their own to aim, and went up with it.
+      const away = t.x === mine.x && t.y === mine.y ? t.ang : Math.atan2(t.y - mine.y, t.x - mine.x);
+      if (t.bot.off == null || !tankFits(t.x + Math.cos(t.bot.off) * 12, t.y + Math.sin(t.bot.off) * 12, t)) {
+        // The clear heading that needs the least turning and does not lead back over it.
+        let best = Infinity;
+        for (let k = 0; k < 16; k++) {
+          const a = k / 16 * 6.283;
+          if (!tankFits(t.x + Math.cos(a) * 24, t.y + Math.sin(a) * 24, t)) continue;
+          const cost = Math.abs(angleDiff(t.ang, a)) + Math.abs(angleDiff(away, a));
+          if (cost < best) { best = cost; t.bot.off = a; }
+        }
+        if (best === Infinity) t.bot.off = away;
+      }
+      turn = angleTurn(t.ang, t.bot.off);
+      drive = Math.abs(angleDiff(t.ang, t.bot.off)) < 0.9 ? 1 : 0;
+    } else t.bot.off = null;
+    if (mine) { /* driving off */ } else if (t.bot.flee) {
       // Step sideways out of the shell's line.
       const f = t.bot.flee;
       const perp = Math.atan2(f.vx, -f.vy);
@@ -540,21 +580,25 @@
     } else if (t.bot.aim != null) {
       turn = angleTurn(t.ang, t.bot.aim);
       if (Math.abs(angleDiff(t.ang, t.bot.aim)) < 0.06 && Math.random() < LEVELS[t.level].fireChance) {
-        fire(t);
+        // Six shots from one spot without a hit: move on instead of repeating it.
+        if (fire(t) && ++t.bot.tries >= 6) { t.bot.tries = 0; t.bot.bored = now + 1500; }
       }
       drive = 0;
     } else {
       // Nothing to shoot: roam, but lean towards the nearest opponent so a
       // player hiding in a corner still gets visitors.
       const foe = nearestFoe(t);
-      if (foe && Math.random() < 0.02) {
+      if (foe && Math.random() < 1.2 * dt) {
         t.bot.wander = Math.atan2(foe.y - t.y, foe.x - t.x) + (Math.random() - 0.5) * 1.4;
       }
-      t.bot.wander += (Math.random() - 0.5) * 0.4;
+      t.bot.wander += (Math.random() - 0.5) * 0.4 * Math.sqrt(dt * 60);
       turn = angleTurn(t.ang, t.bot.wander);
       drive = 1;
       if (!tankFits(t.x + Math.cos(t.ang) * 22, t.y + Math.sin(t.ang) * 22, t)) {
-        t.bot.wander = Math.random() * 6.283;
+        // Bricks in the way: shoot through, or a bot in a brick pocket never leaves it.
+        const cx = Math.floor((t.x + Math.cos(t.ang) * 26) / TILE), cy = Math.floor((t.y + Math.sin(t.ang) * 26) / TILE);
+        if (tileAt(cx, cy) === T.BRICK) fire(t);
+        else t.bot.wander = Math.random() * 6.283;
       }
       // Leave a mine now and then in a corridor an opponent is close to.
       if (foe && Math.hypot(foe.x - t.x, foe.y - t.y) < TILE * 6 && Math.random() < LEVELS[t.level].mineChance * dt) {
@@ -595,7 +639,7 @@
           <span class="wins">${t.score}</span></div>
         <div class="stats"><span class="stat">${t.alive ? 'active' : 'destroyed'}</span></div>
       </div>`).join(''));
-    Shell.status(tanks.filter((t) => t.alive).length + '/' + tanks.length, 'first to ' + CFG.target);
+    Shell.status('Round ' + roundNo, 'first to ' + CFG.target);
   }
 
   /* ---------- drawing ---------- */
@@ -664,7 +708,7 @@
 
   function drawMine(m) {
     const t = 1 - m.fuse / CFG.mineFuse;
-    const pulse = 0.5 + 0.5 * Math.sin(performance.now() / (90 - t * 55));
+    const pulse = 0.5 + 0.5 * Math.sin(clock() / (90 - t * 55));
     ctx.fillStyle = 'rgba(0,0,0,.3)';
     ctx.beginPath(); ctx.ellipse(m.x, m.y + 4, 11, 5, 0, 0, 6.283); ctx.fill();
     ctx.fillStyle = '#2a3145';
@@ -676,7 +720,7 @@
   function drawTank(t) {
     let alpha = 1;
     if (!t.alive) {
-      const k = (performance.now() - t.deathAt) / 700;
+      const k = (clock() - t.deathAt) / 700;
       if (k > 1) return;
       alpha = 1 - k;
     }
@@ -757,6 +801,8 @@
       <h1>Easy <span>Tanks</span></h1>
       <p class="tag">Shells bounce off steel. So do the ones you fired.</p>
       ${rows}
+      ${Touch.available && slots.filter((s) => s.type === 'human').length > 1
+        ? '<p class="tag" style="margin:8px 0 0">The on-screen buttons drive the first human tank. The others need a keyboard.</p>' : ''}
       <div class="btnRow">
         <button class="primary" data-act="play">Start match</button>
         <button data-act="help2">How to play</button>
@@ -773,17 +819,16 @@
       startMatch();
     },
     help2: () => Shell.showRules(),
-    rematch: () => { for (const t of tanks) t.score = 0; startRound(); },
+    rematch: () => startMatch(),
     menu: () => showMenu()
   });
 
   Touch.mount(Shell.els.touchpad, { dpad: true, action: 'FIRE', action2: 'MINE' });
 
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'Enter' && state === 'menu') {
-      const b = Shell.els.overlay.querySelector('[data-act="play"]');
-      if (b) b.click();
-    }
+    if (e.code !== 'Enter' || e.repeat || Loop.paused) return;
+    const b = Shell.els.overlay.querySelector(state === 'menu' ? '[data-act="play"]' : state === 'matchover' ? '[data-act="rematch"]' : 'x-none');
+    if (b) b.click();
   });
 
   Loop.start(update, draw, { pauseOnHide: false });
