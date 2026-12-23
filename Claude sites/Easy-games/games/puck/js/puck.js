@@ -15,6 +15,7 @@
 (function () {
   const W = 600, H = 900;
   const SUB = 0.004;                 // fixed physics step, seconds
+  const MAX_PUSH = 1200;             // fastest mallet speed that counts, about twice the keyboard's
 
   const CFG = {
     puckR: 16,
@@ -35,9 +36,9 @@
   ];
 
   const LEVELS = {
-    easy:   { react: 190, error: 60, speed: 330, aggression: 0.45, label: 'Easy' },
-    normal: { react: 110, error: 34, speed: 430, aggression: 0.7,  label: 'Normal' },
-    hard:   { react: 60,  error: 14, speed: 520, aggression: 0.9,  label: 'Hard' }
+    easy:   { react: 190, error: 75, speed: 330, aggression: 0.45, label: 'Easy' },
+    normal: { react: 110, error: 70, speed: 430, aggression: 0.7,  label: 'Normal' },
+    hard:   { react: 60,  error: 66, speed: 520, aggression: 0.9,  label: 'Hard' }
   };
 
   let mode = 'duel';                 // duel | cpu
@@ -63,9 +64,15 @@
         <li>The puck slows very gradually, so a hard shot stays dangerous after
             bouncing off the side walls.</li>
       </ul>
+      <p><b>Keys:</b> bottom player <b>W A S D</b>, top player the <b>arrow keys</b>.
+         <b>R</b> twice restarts, <b>Escape</b> pauses.</p>
       <p>Best played on a tablet lying flat with a player on each side, each using
          one thumb. Both thumbs work at once.</p>`
   });
+
+  // The rink is nearly white, and so is the shell's banner text.
+  Shell.els.banner.style.color = '#1b2540';
+  Shell.els.banner.style.textShadow = '0 0 14px rgba(255,255,255,.95)';
 
   Input.init();
   Input.claim(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyR']);
@@ -82,12 +89,13 @@
       x: W / 2, y: i === 0 ? H - 120 : 120,
       vx: 0, vy: 0, px: W / 2, py: i === 0 ? H - 120 : 120,
       score: 0, isCpu: i === 1 && mode === 'cpu',
-      aim: { x: W / 2, y: 120 }, nextThink: 0, flash: 0
+      aim: { x: W / 2, y: 120 }, nextThink: 0, miss: 0, flash: 0
     };
   }
 
   function start() {
     mallets = [makeMallet(0), makeMallet(1)];
+    for (const which of pointers.values()) mallets[which].dragging = true;    // a thumb still down keeps its new mallet
     trail = []; particles = [];
     serveTo = Math.random() < 0.5 ? 0 : 1;
     serve();
@@ -95,26 +103,39 @@
     updateHud();
   }
 
-  let restMs = 0;                   // how long the puck has sat still in play
+  let restMs = 0;                   // how long the puck has gone nowhere in play
+  let restAt = { x: 0, y: 0 };      // and where
 
-  function serve() {
+  function serve(quiet) {
     puck = { x: W / 2, y: serveTo === 0 ? H * 0.66 : H * 0.34, vx: 0, vy: 0 };
     serveTimer = CFG.serveDelay;
     restMs = 0;
     state = 'serve';
-    // The puck used to appear and fire with no warning at all.
-    Shell.banner('Serve');
+    // The puck used to appear and fire with no warning at all. After a goal
+    // the "scores" banner is the warning, and this one must not replace it.
+    if (!quiet) Shell.banner('Serve');
     trail = [];
   }
 
   /* ---------- simulation ---------- */
 
   function update(dt) {
+    // The goal burst and the mallet glow fade through the serve and the final
+    // card too; they used to freeze in mid-air until the puck was live again.
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { particles.splice(i, 1); continue; }
+      p.x += p.vx * dt; p.y += p.vy * dt;
+    }
+    if (mallets) for (const m of mallets) m.flash = Math.max(0, m.flash - dt * 4);
+
     if (state !== 'play' && state !== 'serve') return;
 
     if (state === 'serve') {
       serveTimer -= dt * 1000;
       moveMallets(dt);
+      seenMallets();
       if (serveTimer <= 0) {
         state = 'play';
         const ang = (serveTo === 0 ? -1 : 1) * (Math.PI / 2) + (Math.random() - 0.5) * 1.2;
@@ -131,27 +152,22 @@
     while (acc > 0) {
       const step = Math.min(SUB, acc);
       acc -= step;
-      stepPuck(step);
+      stepPuck(step, 1 - acc / dt);
       if (state !== 'play') return;
     }
+    seenMallets();
 
     trail.push({ x: puck.x, y: puck.y });
     if (trail.length > 14) trail.shift();
+  }
 
-    for (let i = particles.length - 1; i >= 0; i--) {
-      const p = particles[i];
-      p.life -= dt;
-      if (p.life <= 0) { particles.splice(i, 1); continue; }
-      p.x += p.vx * dt; p.y += p.vy * dt;
-    }
-
-    for (const m of mallets) m.flash = Math.max(0, m.flash - dt * 4);
+  /** Remember where the puck last saw each mallet. */
+  function seenMallets() {
+    for (const m of mallets) { m.px = m.x; m.py = m.y; }
   }
 
   function moveMallets(dt) {
     for (const m of mallets) {
-      m.px = m.x; m.py = m.y;
-
       if (m.isCpu) {
         cpuMove(m, dt);
       } else if (!m.dragging) {
@@ -173,10 +189,14 @@
       }
 
       confine(m);
-      // Velocity is derived from how far it actually moved, so a dragged mallet
-      // carries the same weight as a keyboard one.
+      // Velocity is how far it moved since the puck last saw it (px, py), which
+      // for a dragged mallet happened between frames. Reading px here at the top
+      // gave a thumb or a mouse no speed at all. A drag has no speed limit, so
+      // what it can pass on is capped.
       m.vx = (m.x - m.px) / Math.max(dt, 0.0001);
       m.vy = (m.y - m.py) / Math.max(dt, 0.0001);
+      const v = Math.hypot(m.vx, m.vy);
+      if (v > MAX_PUSH) { m.vx *= MAX_PUSH / v; m.vy *= MAX_PUSH / v; }
     }
   }
 
@@ -186,7 +206,7 @@
     else m.y = clamp(m.y, CFG.malletR, H / 2 - CFG.malletR);
   }
 
-  function stepPuck(dt) {
+  function stepPuck(dt, frac) {
     puck.x += puck.vx * dt;
     puck.y += puck.vy * dt;
 
@@ -210,41 +230,52 @@
       puck.y = H - CFG.puckR; puck.vy = -puck.vy * CFG.wallBounce; wallHit();
     }
 
-    for (const m of mallets) hitMallet(m);
+    for (const m of mallets) hitMallet(m, frac);
 
     const sp = Math.hypot(puck.vx, puck.vy);
     if (sp > CFG.puckMax) { puck.vx = puck.vx / sp * CFG.puckMax; puck.vy = puck.vy / sp * CFG.puckMax; }
 
-    // A puck that stops dead - twice it came to rest on the centre line just
-    // beyond the CPU's reach, and the game was simply over with no message.
-    // After three seconds at rest it is re-served to whoever's half it is in.
-    if (sp < 12) {
-      restMs += dt * 1000;
-      if (restMs > 3000) { serveTo = puck.y > H / 2 ? 0 : 1; serve(); }
-    } else {
-      restMs = 0;
-    }
+    // A puck that goes nowhere: dead on the centre line out of the CPU's reach,
+    // or held in a corner, where it still reads as moving. After three seconds
+    // it is re-served to whoever's half it is in.
+    if (Math.hypot(puck.x - restAt.x, puck.y - restAt.y) > CFG.puckR) { restAt = { x: puck.x, y: puck.y }; restMs = 0; }
+    restMs += dt * 1000;
+    if (restMs > 3000) { serveTo = puck.y > H / 2 ? 0 : 1; serve(); }
   }
 
-  let lastWallSound = 0;
+  let lastWallSound = 0, lastHitSound = 0;
   function wallHit() {
     const now = performance.now();
     if (now - lastWallSound > 60) { Sfx.tick(false); lastWallSound = now; }
   }
 
-  function hitMallet(m) {
-    const dx = puck.x - m.x, dy = puck.y - m.y;
+  function hitMallet(m, frac) {
+    // The mallet sweeps from where it was to where it is across the frame's
+    // steps, so a fast thumb cannot jump over the puck or land on its far side.
+    const mx = m.px + (m.x - m.px) * frac, my = m.py + (m.y - m.py) * frac;
+    const dx = puck.x - mx, dy = puck.y - my;
     const d = Math.hypot(dx, dy);
     const minD = CFG.puckR + CFG.malletR;
     if (d >= minD || d === 0) return;
 
     const nx = dx / d, ny = dy / d;
-    puck.x = m.x + nx * minD;
-    puck.y = m.y + ny * minD;
-    // The wall clamp ran before this, so a mallet pressed into a corner pushed
-    // the puck straight through the wall and off the table. Clamp again.
-    puck.x = clamp(puck.x, CFG.puckR, W - CFG.puckR);
-    puck.y = clamp(puck.y, CFG.puckR, H - CFG.puckR);
+    const tx = mx + nx * minD, ty = my + ny * minD;      // where the push would put it
+    // Against a wall or the other mallet the puck has nowhere to go. Pushing it
+    // anyway left it inside the mallet for good: 6000 hits in 20 seconds and no
+    // re-serve. The mallet gives way instead, and the puck squirts out sideways.
+    const o = mallets[1 - m.i];
+    const inMouth = tx > goalX1 && tx < goalX2;
+    const blocked = tx < CFG.puckR || tx > W - CFG.puckR ||
+      (!inMouth && (ty < CFG.puckR || ty > H - CFG.puckR)) ||
+      Math.hypot(tx - o.x, ty - o.y) < minD - 0.5;
+    if (blocked) {
+      m.x = puck.x - nx * minD;
+      m.y = puck.y - ny * minD;
+      confine(m);
+      m.px = m.x; m.py = m.y;
+    } else {
+      puck.x = tx; puck.y = ty;
+    }
 
     // Reflect the component along the contact normal, then add the mallet's push.
     const dot = puck.vx * nx + puck.vy * ny;
@@ -259,8 +290,22 @@
     const sp = Math.hypot(puck.vx, puck.vy);
     if (sp < 150) { puck.vx = nx * 190; puck.vy = ny * 190; }
 
+    if (blocked) {
+      // Sideways along the wall, the way it was already sliding or else
+      // toward the middle of the table.
+      const sx = -ny, sy = nx;
+      const vt = puck.vx * sx + puck.vy * sy;
+      if (Math.abs(vt) < 260) {
+        const s = Math.abs(vt) > 20 ? Math.sign(vt)
+          : (sx * (W / 2 - puck.x) + sy * (H / 2 - puck.y) >= 0 ? 1 : -1);
+        puck.vx += (s * 260 - vt) * sx;
+        puck.vy += (s * 260 - vt) * sy;
+      }
+    }
+
     m.flash = 1;
-    Sfx.place();
+    const now = performance.now();
+    if (now - lastHitSound > 60) { Sfx.place(); lastHitSound = now; }
   }
 
   function goal(scorer) {
@@ -277,11 +322,12 @@
     updateHud();
     serveTo = scorer === 0 ? 1 : 0;
     if (mallets[scorer].score >= CFG.target) over(mallets[scorer]);
-    else serve();
+    else serve(true);
   }
 
   function over(winner) {
     state = 'over';
+    trail = [];
     Sfx.win();
     if (mode === 'cpu' && winner.i === 0) Scores.submit('puck', mallets[0].score - mallets[1].score, { variant: level });
     Shell.gameOverCard({
@@ -290,6 +336,7 @@
         : winner.side.name + ' wins',
       scoreLabel: 'Final score',
       score: mallets[0].score + ' - ' + mallets[1].score,
+      best: mode === 'cpu' ? Scores.label('puck', level, (b) => 'won by ' + b) : null,
       buttons: [{ label: 'Play again', act: 'again', primary: true }, { label: 'Menu', act: 'menu' }]
     });
   }
@@ -302,34 +349,35 @@
 
     if (now >= m.nextThink) {
       m.nextThink = now + lv.react;
-      const err = () => (Math.random() - 0.5) * 2 * lv.error;
+      const px = puck.x + puck.vx * 0.1, py = puck.y + puck.vy * 0.1;   // where it is about to be
+      let x, y;
 
-      if (puck.y < m.y - CFG.malletR * 0.4 && Math.abs(puck.x - m.x) < CFG.malletR * 1.6) {
-        // The puck is between us and our own goal. Pressing forward from here
-        // pins it in the corner or shoves it into our own net; step to the side
-        // and get above it, then the next think will hit it downfield.
-        const side = puck.x < W / 2 ? 1 : -1;
-        m.aim = {
-          x: clamp(puck.x + side * CFG.malletR * 2.4, CFG.malletR, W - CFG.malletR),
-          y: clamp(puck.y - CFG.malletR * 1.2, CFG.malletR, H / 2 - CFG.malletR)
-        };
-      } else if (puck.vy < -20 || puck.y < H / 2) {
-        // Puck coming at us: intercept it, and if it is close enough, attack.
-        const attack = puck.y < H / 2 - 40 && Math.random() < lv.aggression;
-        // A real swing aims THROUGH the puck at the far goal, not at the puck.
-        // Aiming 27px past it and stopping there only ever nudged; the CPU was
-        // measured at 0 goals in three levels against a plain chaser.
-        const gx = W / 2 - puck.x, gy = H - puck.y, gd = Math.hypot(gx, gy) || 1;
-        m.aim = attack
-          ? { x: clamp(puck.x + gx / gd * CFG.malletR * 1.6 + err() * 0.5, CFG.malletR, W - CFG.malletR),
-              y: clamp(puck.y + gy / gd * CFG.malletR * 1.6, CFG.malletR, H / 2 - CFG.malletR) }
-          : { x: clamp(puck.x + err(), CFG.malletR, W - CFG.malletR),
-              y: clamp(90 + err() * 0.4, CFG.malletR, H / 2 - CFG.malletR) };
+      if (state === 'serve' || py > H / 2 - 10) {
+        // Out of reach, or not live yet: stand in front of the goal. Never go
+        // near the puck before the serve: it was knocked straight into our own net.
+        // One misjudgement per visit: rolled every think it just averages out.
+        m.miss = (Math.random() - 0.5) * 2 * lv.error;
+        x = W / 2 + (puck.x - W / 2) * 0.4; y = 86;
+      } else if (puck.y < m.y + 10) {
+        // It is behind us. Hitting it from here is an own goal, so go round
+        // it: sideways first when it is in the way, then back above it.
+        const inTheWay = Math.abs(puck.x - m.x) < CFG.malletR * 1.7;
+        x = inTheWay ? puck.x + (puck.x < W / 2 ? 1 : -1) * CFG.malletR * 2.4 : m.x;
+        y = puck.y - CFG.malletR * 2;
+      } else if (puck.vy < -260) {
+        // A shot: get in its way on the goal line, off the side wall if need be.
+        x = puck.x + puck.vx * (m.y - puck.y) / puck.vy;
+        x = (x < 0 ? -x : x > W ? 2 * W - x : x) + m.miss; y = 86;
       } else {
-        // Puck is away: hold a defensive line in front of the goal.
-        m.aim = { x: clamp(W / 2 + (puck.x - W / 2) * 0.55 + err() * 0.5, CFG.malletR, W - CFG.malletR),
-                  y: clamp(86, CFG.malletR, H / 2 - CFG.malletR) };
+        // Ours to play: line up behind it, then drive through it at the side of
+        // the goal the other player is not covering.
+        const gx = W / 2 + (mallets[0].x < W / 2 ? 65 : -65) + m.miss * 0.5 - px, gy = H - py;
+        const gd = Math.hypot(gx, gy), ux = gx / gd, uy = gy / gd;
+        const lined = Math.hypot(px - ux * 50 - m.x, py - uy * 50 - m.y) < 30;
+        const swing = lined && Math.random() < lv.aggression ? 90 : -50;
+        x = px + ux * swing; y = py + uy * swing;
       }
+      m.aim = { x: clamp(x, CFG.malletR, W - CFG.malletR), y: clamp(y, CFG.malletR, H / 2 - CFG.malletR) };
     }
 
     const dx = m.aim.x - m.x, dy = m.aim.y - m.y;
@@ -351,7 +399,8 @@
   }
 
   wrap.addEventListener('pointerdown', (e) => {
-    if (state === 'menu') return;
+    // A press on a card button is not a drag: capturing it kills the click.
+    if (state === 'menu' || (e.target.closest && e.target.closest('#overlay, #touchpad'))) return;
     const p = pointerToTable(e);
     const which = p.y > H / 2 ? 0 : 1;
     const m = mallets[which];
@@ -363,7 +412,7 @@
 
   wrap.addEventListener('pointermove', (e) => {
     const which = pointers.get(e.pointerId);
-    if (which === undefined) return;
+    if (which === undefined || Loop.paused) return;
     const p = pointerToTable(e);
     mallets[which].x = p.x;
     mallets[which].y = p.y;
@@ -373,14 +422,15 @@
   const release = (e) => {
     const which = pointers.get(e.pointerId);
     if (which === undefined) return;
-    mallets[which].dragging = false;
     pointers.delete(e.pointerId);
+    mallets[which].dragging = [...pointers.values()].includes(which);    // a second finger in the same half may still be down
   };
   wrap.addEventListener('pointerup', release);
   wrap.addEventListener('pointercancel', release);
 
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyR' && state !== 'menu') start();
+    if (e.code === 'KeyR' && !e.repeat && state !== 'menu')
+      Shell.askRestart(state !== 'over' && mallets[0].score + mallets[1].score > 0, start);
   });
 
   /* ---------- drawing ---------- */
@@ -522,7 +572,7 @@
     puck = { x: W / 2, y: H / 2, vx: 0, vy: 0 };
     trail = []; particles = [];
     Shell.status('', '');
-    Shell.readouts([{ label: 'Best win margin', value: Scores.label('puck', level) }]);
+    Shell.readouts([{ label: 'Best win vs ' + LEVELS[level].label + ' CPU', value: Scores.label('puck', level, (b) => 'by ' + b) }]);
     Shell.startCard({
       blurb: 'Keep it out of your goal. Your mallet never leaves your half.',
       extra: `<div class="rowBetween"><span>Opponent</span><div class="seg">
