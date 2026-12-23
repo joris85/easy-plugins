@@ -181,8 +181,18 @@ const Shell = {
     if (this._peekHtml) { this._unpeek(); return; }
     if (Loop.paused) {
       // Only the pause card may be dismissed this way.
-      if (this._pauseOpen) { this.hide(); this._pauseOpen = false; Loop.resume(); }
-    } else if (!this.isOpen()) {
+      if (this._pauseOpen) {
+        const under = this._pauseUnder;
+        this._pauseUnder = null;
+        this.hide();
+        this._pauseOpen = false;
+        Loop.resume();
+        if (under) this.overlay(under, { transparent: true });
+      }
+    } else if (!this.isOpen() || this.els.overlay.classList.contains('transparent')) {
+      // A countdown or a round result is only a notice over the game. Pause
+      // used to be dead while one showed; now it steps aside and comes back.
+      this._pauseUnder = this.isOpen() ? this.els.overlayInner.innerHTML : null;
       Loop.pause();
       this._pauseOpen = true;
       this.overlay(`
@@ -225,7 +235,7 @@ const Shell = {
       const el = e.target.closest('[data-act]');
       if (!el) return;
       const act = el.dataset.act;
-      if (act === 'resume') { this.hide(); this._pauseOpen = false; Loop.resume(); return; }
+      if (act === 'resume') { this.togglePause(); return; }
       if (act === 'closeRules') { this.closeRules(); return; }
       if (act === '_peek') { this._peek(); return; }
       if (act === '_unpeek') { this._unpeek(); return; }
@@ -241,7 +251,7 @@ const Shell = {
     this._rulesReturn = null;
     this._rulesOpen = false;
     if (this._rulesWasPaused) { this._rulesWasPaused = false; Loop.resume(); }
-    if (back) { this.overlay(back); return; }
+    if (back) { this.overlay(back, { transparent: this._rulesReturnClear }); return; }
     this.hide();
   },
 
@@ -262,6 +272,7 @@ const Shell = {
     this.els.overlayInner.innerHTML = '';
     this._countKey = null;
     this._rulesOpen = false;
+    this._pauseUnder = null;
     this._endPeek();
     // If the card being hidden was the shell's own pause card or the rules card,
     // the loop was paused on its behalf and nothing else will resume it. A game
@@ -283,6 +294,7 @@ const Shell = {
     if (!this.cfg.rules) return;
     // Remember whatever card is open so "Got it" returns to it. Without this,
     // reading the rules from a start card leaves an empty board and no way back.
+    this._rulesReturnClear = !this._peekHtml && this.isOpen() && this.els.overlay.classList.contains('transparent');
     this._rulesReturn = this._peekHtml || (this.isOpen() ? this.els.overlayInner.innerHTML : null);
     this._rulesWasPaused = !Loop.paused && Loop.running;
     if (this._rulesWasPaused) Loop.pause();

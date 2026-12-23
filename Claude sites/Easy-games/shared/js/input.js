@@ -82,7 +82,9 @@ const Input = {
           cap.done(null);
           return;
         }
-        if (clash) this.bindings[clash.player][clash.action] = null;
+        // Your own key for something else: the two swap. It used to leave
+        // the other action with no key at all, and nothing said so.
+        if (clash) this.bindings[clash.player][clash.action] = this.bindings[cap.player][cap.action];
         this.bindings[cap.player][cap.action] = e.code;
         this.save();
       }

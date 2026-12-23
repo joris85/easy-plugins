@@ -125,6 +125,7 @@ button.off { color: var(--dim); }
   text-shadow: 0 0 18px rgba(255, 176, 46, .85), 0 4px 0 rgba(0, 0, 0, .4);
   pointer-events: none;
   opacity: 0;
+  z-index: 25;          /* above a card: "Pick at least two" was hidden behind one */
 }
 .banner.show { animation: bannerIn 1.8s ease-out forwards; }
 @keyframes bannerIn {
@@ -478,3 +479,41 @@ body.hasDeck:has(.touchpad.split .tdpad.y) { --deck-h: 168px; }
 .scoreChip.dead { opacity: .4; }
 .scoreChip i { width: 9px; height: 9px; border-radius: 50%; background: var(--c); }
 .scoreChip small { font-weight: 500; font-size: 11px; color: var(--dim); }
+
+/* ---------- player rows on a start card (Bomber, Tanks) ---------- */
+
+.menu .slot {
+  display: grid;
+  grid-template-columns: 14px auto 1fr;
+  grid-template-areas: "dot who seg" ". keys keys";
+  align-items: center;
+  gap: 6px 9px;
+  padding: 9px 0;
+  border-top: 1px solid var(--line);
+}
+.slot.off { opacity: .5; }
+.slot .dot { grid-area: dot; }
+.slot .who { grid-area: who; font-weight: 600; font-size: 14px; min-width: 54px; }
+.slot .seg { grid-area: seg; justify-self: end; }
+.slot .keys, .slot .levels { grid-area: keys; }
+
+.keys { font-size: 12px; color: var(--dim); }
+.keys b { color: var(--text); font-weight: 600; }
+.keys.dim { font-style: italic; }
+
+.levels { display: flex; gap: 5px; }
+
+/* A phone: tighter rows and the buttons on one line, so the card fits. */
+@media (max-width: 600px) {
+  .menu .slot { padding: 5px 0; gap: 4px 9px; }
+  .menu .btnRow { flex-wrap: nowrap; }
+  .menu .btnRow button { padding-left: 10px; padding-right: 10px; white-space: nowrap; }
+}
+
+/* Room for it: one line per player, so four players fit a laptop window. */
+@media (min-width: 640px) {
+  .card.wide.menu .slot {
+    grid-template-columns: 14px 54px 1fr auto;
+    grid-template-areas: "dot who keys seg";
+  }
+}
