@@ -325,7 +325,7 @@
     toggle: (el) => { const i = +el.dataset.i; chosen[i] = !chosen[i]; showMenu(); },
     play: () => {
       const list = chosen.map((c, i) => (c ? i : -1)).filter((i) => i >= 0);
-      if (list.length < 2) { Shell.banner('Pick at least two riders'); return; }
+      if (list.length < 2) { Shell.banner('Pick at least two riders', true); return; }
       Sfx.init(); Sfx.resume();
       startMatch(list);
     },

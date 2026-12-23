@@ -98,7 +98,7 @@ class UI {
     }
     if (act === 'start') {
       const active = this.slots.filter((s) => s.type !== 'off').length;
-      if (active < 2) { this.flashBanner('Pick at least two bombers'); return; }
+      if (active < 2) { this.flashBanner('Pick at least two bombers', true); return; }
       Sfx.init(); Sfx.resume();
       this.hideOverlay();
       g.startMatch(this.slots, this.winsTarget);
@@ -286,8 +286,9 @@ class UI {
       </div>`);
   }
 
-  flashBanner(text) {
+  flashBanner(text, front) {
     this.bannerEl.textContent = text;
+    this.bannerEl.classList.toggle('front', !!front);
     this.bannerEl.classList.remove('show');
     // Restart the CSS animation.
     void this.bannerEl.offsetWidth;

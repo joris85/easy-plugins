@@ -387,9 +387,11 @@ const Shell = {
     return this;
   },
 
-  banner(text) {
+  /** front: the message is about the open card, so it shows above it. */
+  banner(text, front) {
     const el = this.els.banner;
     el.textContent = text;
+    el.classList.toggle('front', !!front);
     el.classList.remove('show');
     void el.offsetWidth;      // restart the animation
     el.classList.add('show');

@@ -411,7 +411,7 @@
     toggle: (el) => { const i = +el.dataset.i; chosen[i] = !chosen[i]; showMenu(); },
     play: () => {
       active = chosen.map((c, i) => (c ? i : -1)).filter((i) => i >= 0);
-      if (active.length < 2) { Shell.banner('Pick at least two players'); return; }
+      if (active.length < 2) { Shell.banner('Pick at least two players', true); return; }
       Sfx.init(); Sfx.resume();
       startMatch();
     },

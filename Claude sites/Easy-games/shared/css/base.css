@@ -125,8 +125,9 @@ button.off { color: var(--dim); }
   text-shadow: 0 0 18px rgba(255, 176, 46, .85), 0 4px 0 rgba(0, 0, 0, .4);
   pointer-events: none;
   opacity: 0;
-  z-index: 25;          /* above a card: "Pick at least two" was hidden behind one */
 }
+/* A message about the card itself ("Pick at least two") has to show above it. */
+.banner.front { z-index: 25; }
 .banner.show { animation: bannerIn 1.8s ease-out forwards; }
 @keyframes bannerIn {
   0% { opacity: 0; transform: scale(.7); }

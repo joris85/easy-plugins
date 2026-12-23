@@ -315,9 +315,9 @@ One browser tester (Sonnet) and one simulator review (Opus), then fixes by hand.
   a phone, and the two-player pads fit the margins of a phone held sideways.
 - **Not done:** toolbar buttons are still 29 px high on a phone (growing them
   needs the height budget of all 27 games re-swept); Puck on a phone held
-  sideways is a 100 px table; Bomber's and Curve's start cards scroll a little
-  in a 700 px high laptop window (they did before); nobody has played any of
-  this by hand.
+  sideways is a 100 px table; Curve's start card scrolls a little in a 700 px
+  high laptop window (Bomber's did too, fixed in the round below); nobody has
+  played any of this by hand.
 - **For Joris to decide:** difficulty levels for Volley; a touch limit in
   Volley; faster Pong; whether Puck's Hard should be made harder still once
   he has played it.
@@ -400,14 +400,20 @@ call `game.update`, or nothing ages.
   as a notice, not as a blurred card.
 - `Input`: rebinding to a key you already use swaps the two actions. It used to
   leave the other action without a key.
-- `base.css`: the banner sits above cards ("Pick at least two" was hidden behind
-  the start card in Tanks and Bomber). The player rows of the Tanks and Bomber
+- `Shell.banner(text, true)` shows a message above the open card ("Pick at
+  least two" was hidden behind the start card in Tanks, Bomber, Curve and
+  Cycles). Every other banner stays under cards, as before. The player rows of the Tanks and Bomber
   start cards live here now; Tanks had none of that styling. One line per
   player from 640 px wide, tighter on a phone. Bomber's card now fits a 700 px
   high laptop window (391 of 450) and a phone (669 of 720).
 
 **Not done.**
-- Tanks has no screen to change keys; it uses the keys set in Bomber.
+- Bomber's bots still blow themselves up. One against one, their own bomb is
+  45-53% of bot deaths, and a player who does nothing still wins about 29% of
+  rounds against Easy (7% against Normal and Hard). The escape check does not
+  see bombs laid after its own.
+- Tanks has no screen to change keys; it uses the keys set in Bomber
+  (`easybomber.bindings` in localStorage, shared by every game using `Input`).
 - Touch controls serve the first human only (both games now say so on the
   card). The down arrow of the pad does nothing in Rocks.
 - Tanks: with four tanks a match to 5 can be over in two rounds, because every

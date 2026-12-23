@@ -814,7 +814,7 @@
     slot: (el) => { slots[+el.dataset.i].type = el.dataset.t; showMenu(); },
     level: (el) => { slots[+el.dataset.i].level = el.dataset.l; showMenu(); },
     play: () => {
-      if (slots.filter((s) => s.type !== 'off').length < 2) { Shell.banner('Pick at least two tanks'); return; }
+      if (slots.filter((s) => s.type !== 'off').length < 2) { Shell.banner('Pick at least two tanks', true); return; }
       Sfx.init(); Sfx.resume();
       startMatch();
     },
