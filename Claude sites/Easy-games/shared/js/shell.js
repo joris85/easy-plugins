@@ -252,6 +252,7 @@ const Shell = {
     this._endPeek();
     this.els.overlayInner.innerHTML = html;
     this.els.overlay.classList.remove('hidden');
+    underBar();          // the toolbar may have grown a row since the last card
     this.els.overlay.classList.toggle('transparent', !!(opts && opts.transparent));
     return this;
   },

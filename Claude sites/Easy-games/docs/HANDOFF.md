@@ -292,7 +292,8 @@ One browser tester (Sonnet) and one simulator review (Opus), then fixes by hand.
   shots at the predicted spot, otherwise lines up and drives at the corner the
   human leaves open. Own goals "by its own doing" fell from about 2 per match
   to 0.1. Against the `casual` model (250 ms reaction, misjudges by up to
-  80 px) the human wins 94 / 58 / 35 % on Easy / Normal / Hard. Against a
+  80 px) the human wins 88-94 / 56-63 / 22-35 % on Easy / Normal / Hard,
+  measured at 30, 60 and 144 Hz. Against a
   frame-perfect player every level is still a walkover: a mallet covers most
   of the goal, and no CPU tried could beat that without endless 0-0 games.
   The bands rest on one model, not on people.
@@ -307,13 +308,16 @@ One browser tester (Sonnet) and one simulator review (Opus), then fixes by hand.
   ask-first R, for any game to use. With the result card hidden, Escape or
   Pause brings it back instead of replacing it with a pause card. A best of
   "--" prints no "Your best" line. On a phone (or any window under 600 px
-  wide or 520 px high) a card covers the whole screen instead of scrolling
-  inside a stage shorter than itself, and card buttons are 44 px on a touch
-  screen. Card rows have space under their text. Pong has a pad per player on
+  wide or 520 px high) a card covers the whole screen under the top bar
+  instead of scrolling inside a stage shorter than itself (`underBar()` in
+  `utils.js` measures the bar into `--bar-bottom`, so Games, Sound and How to
+  play stay in reach), and card buttons are 44 px on a touch screen. Card rows have space under their text. Pong has a pad per player on
   a phone, and the two-player pads fit the margins of a phone held sideways.
 - **Not done:** toolbar buttons are still 29 px high on a phone (growing them
   needs the height budget of all 27 games re-swept); Puck on a phone held
-  sideways is a 100 px table; nobody has played any of this by hand.
+  sideways is a 100 px table; Bomber's and Curve's start cards scroll a little
+  in a 700 px high laptop window (they did before); nobody has played any of
+  this by hand.
 - **For Joris to decide:** difficulty levels for Volley; a touch limit in
   Volley; faster Pong; whether Puck's Hard should be made harder still once
   he has played it.

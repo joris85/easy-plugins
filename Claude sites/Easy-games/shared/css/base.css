@@ -149,9 +149,10 @@ button.off { color: var(--dim); }
 .overlay.hidden { display: none; }
 /* On a phone the stage is often shorter than the card on it: Pong's start card
    needs 327px on a 215px stage, and Play sat on top of the rows above it. The
-   card takes the whole screen there, and its buttons are finger-sized. */
+   card takes the whole screen under the top bar there (the shell measures
+   the bar), and its buttons are finger-sized. */
 @media (max-width: 600px), (max-height: 520px) {
-  .overlay:not(.transparent) { position: fixed; z-index: 20; }
+  .overlay:not(.transparent) { position: fixed; top: var(--bar-bottom, 0px); z-index: 20; }
 }
 @media (pointer: coarse) {
   .card button { min-height: 44px; }

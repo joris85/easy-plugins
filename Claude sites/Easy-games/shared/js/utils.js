@@ -51,3 +51,15 @@ const DIRS = [
   { dx: 0, dy: 1, name: 'down' },
   { dx: -1, dy: 0, name: 'left' }
 ];
+
+/* On a phone a card fills the screen, but from under the top bar, so Games,
+   Sound and How to play stay in reach while a card is up (base.css reads
+   --bar-bottom). Measured here because every game loads this file. */
+function underBar() {
+  const bar = document.querySelector('.topbar');
+  if (bar) document.documentElement.style.setProperty('--bar-bottom', Math.max(0, Math.round(bar.getBoundingClientRect().bottom + 8)) + 'px');
+}
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('load', underBar);
+  window.addEventListener('resize', underBar);
+}
