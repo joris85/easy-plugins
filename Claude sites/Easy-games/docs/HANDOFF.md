@@ -322,6 +322,104 @@ One browser tester (Sonnet) and one simulator review (Opus), then fixes by hand.
   Volley; faster Pong; whether Puck's Hard should be made harder still once
   he has played it.
 
+## Bomber, Tanks and Rocks round, 2026-12-23
+
+Same method as the round above: one agent played the three games in the browser,
+one ran the real game files headlessly and measured, the fixes were applied and
+measured again.
+
+**The simulator grew.** `tools/sim/h.js` is a second harness (the first,
+`harness.js`, still serves Puck, Pong and Volley). It loads Tanks, Rocks and
+all of Bomber's files, including Bomber's own `main.js` loop. Scripts:
+`tanks-play.js`, `bomber-play.js`, `rocks-play.js` (model players against every
+CPU level, `--n= --hz= --set=`), `tanks-inv.js`, `rocks-inv.js` (physics
+checks at 20 to 144 Hz), `tanks-states.js`, `bomber-states.js` (scoring, pause,
+help, kicks). `bomber-states.js` has one expected FAIL, "remote with no
+detonate key": it strips a key by hand, which a player can no longer do.
+
+**Game clocks.** Tanks and Bomber timed things with `performance.now()`, so
+fire delays, flames, illnesses and bot thinking ran on through a pause. Tanks
+now uses `Loop.time`; Bomber, which has no Loop, has `Clock.ms` in `config.js`,
+moved forward by `Game.update` except while paused. A headless Bomber run must
+call `game.update`, or nothing ages.
+
+**Tanks.**
+- Bots: they shoot bricks that box them in, give up a shot after six tries
+  from one spot, drive off any mine before aiming, and roam the same at every
+  frame rate. Rounds over three minutes against a player who does nothing went
+  from 97-157 per 1000 to 3-10; rounds decided by a bot's own mine from 22-30%
+  to about 0.5%. Easy was made easier (think 450 ms, aim error 0.30). Measured
+  at 60 Hz, a simple model player beats Easy 47%, Normal 18%, Hard 15%; a
+  decent one 65 / 40 / 33%.
+- A human can now drive and turn at once (the keys were read as "last key
+  wins"; bots always could).
+- Everything destroyed in one step dies together (`killAll`), so two tanks
+  caught by one mine no longer score off each other by list order, and the
+  round's survivor cannot be taken by a leftover mine after the card.
+- The pillar grid is mirrored. With four equal bots Blue won 34% of rounds; now
+  28 / 27 / 22 / 22. Not fully even.
+- Not changed: nose against steel, your own shell passes back through you
+  unarmed. The rules card says a bounced shell kills its owner. A decision for
+  Joris, see below.
+
+**Rocks.**
+- The field wraps exactly at its edges and anything crossing an edge is drawn
+  on both sides (`eachCopy`). It wrapped 30 px outside the screen, where a ship
+  and a rock could meet unseen: about 6% of deaths in the model runs, now 0.4%
+  or less.
+- A new wave keeps clear of the ship wherever it is. Hyperspace no longer lands
+  in a rock (13% of jumps did); the one-in-four failure is unchanged.
+- Long frames are split, so shots no longer pass through small rocks on a slow
+  screen (15-27% at 20 Hz, now 0.3%).
+- Shots in flight still count while the ship is dead. R asks first.
+- Not changed: the game goes flat from about wave 6 (twelve rocks, same
+  speeds, one extra ship a wave). A measured fix exists: 5% more rock speed per
+  wave from wave 6, to +50%. It is a difficulty change, so it waits for Joris.
+
+**Bomber.**
+- Sudden death: a falling block that clipped a player left him alive inside
+  the steel, unable to move. He is now shoved back onto his own tile. The same
+  for a kicked bomb that stops against a player.
+- A kicked bomb stops when a player, a bomb or a block gets in its way. It used
+  to be checked only on arriving at a tile and slid through all three.
+- Bots: Remote no longer paralyses them (they set bombs off after a fuse's
+  length, and stand still for it), they skip brick tiles they could not escape
+  from, the better two cope with reversed controls, they think at the same pace
+  at 30 Hz as at 60, and they read chain reactions (deaths in a chain roughly
+  halved for Easy). Bots standing still over 5 s: from 10-25% of rounds to 1-8%.
+  The levels were already in order and kept their numbers.
+- Pause works during the countdown and on the round card. How to play pauses
+  the match in every state and Back returns to where you were, including the
+  match result. Menu mid-match opens the pause card (Quit to menu is there).
+- Not fixed, cause not found: in mirrored one-against-one, the first seat wins
+  7-12 points more often than the second.
+
+**Shared.**
+- `Shell.togglePause` works over a countdown or a round card (any transparent
+  overlay) and puts the notice back on resume. Rules opened over one return it
+  as a notice, not as a blurred card.
+- `Input`: rebinding to a key you already use swaps the two actions. It used to
+  leave the other action without a key.
+- `base.css`: the banner sits above cards ("Pick at least two" was hidden behind
+  the start card in Tanks and Bomber). The player rows of the Tanks and Bomber
+  start cards live here now; Tanks had none of that styling. One line per
+  player from 640 px wide, tighter on a phone. Bomber's card now fits a 700 px
+  high laptop window (391 of 450) and a phone (669 of 720).
+
+**Not done.**
+- Tanks has no screen to change keys; it uses the keys set in Bomber.
+- Touch controls serve the first human only (both games now say so on the
+  card). The down arrow of the pad does nothing in Rocks.
+- Tanks: with four tanks a match to 5 can be over in two rounds, because every
+  kill pays each survivor a point.
+- Bomber: an illness passed on starts its 13 seconds again. Two players in the
+  middle at the very end of sudden death always draw.
+
+**Decisions for Joris.** Rocks: faster rocks from wave 6 (recommended: yes).
+Tanks: should a shell fired with the nose against steel kill its owner, as the
+rules card says (recommended: no, and change the card instead)? Tanks: a longer
+match with three or four tanks (recommended: first to 10).
+
 ## Open items
 
 1. **Nobody has judged how Swing FEELS.** Everything is verified correct;
