@@ -112,3 +112,8 @@ const SPAWNS = [
   { x: 1, y: CFG.ROWS - 2 },
   { x: CFG.COLS - 2, y: CFG.ROWS - 2 }
 ];
+
+/* Game time in milliseconds. Flames, illnesses and fades ran on the wall clock,
+   so they burned out or wore off while the game was paused. Game.update moves
+   this forward, except while paused. */
+const Clock = { ms: 0 };

@@ -83,23 +83,34 @@ class Game {
     this.matchWinner = null;
     this.roundWinner = null;
     for (const p of this.players) p.wins = 0;
+    this.timeLeft = CFG.ROUND_TIME;
     this.ui.updateHud(this);
     this.ui.showMenu(this);
   }
 
+  /** A match is on: playing, counting down or showing a round result. */
+  inMatch() {
+    return this.state === STATE.PLAYING || this.state === STATE.COUNTDOWN || this.state === STATE.ROUNDOVER;
+  }
+
+  /* Pause works through the countdown and the round card too. It used to be
+     dead there, and How to play opened over a game that kept running. */
   togglePause() {
-    if (this.state === STATE.PLAYING) {
+    if (this.inMatch()) {
+      this.pausedFrom = this.state;
       this.state = STATE.PAUSED;
       this.ui.showPause();
     } else if (this.state === STATE.PAUSED) {
-      this.state = STATE.PLAYING;
-      this.ui.hideOverlay();
+      this.state = this.pausedFrom || STATE.PLAYING;
+      if (this.state === STATE.ROUNDOVER) this.ui.showRoundOver(this, this.roundWinner, this.roundTimeUp);
+      else this.ui.hideOverlay();          // a countdown redraws itself next frame
     }
   }
 
   /* ---------- per frame ---------- */
 
   update(dt) {
+    if (this.state !== STATE.PAUSED) Clock.ms += dt * 1000;
     switch (this.state) {
       case STATE.COUNTDOWN: {
         this.countdown -= dt;
@@ -197,7 +208,7 @@ class Game {
 
   /** Bumping into an infected player passes the illness on and cures the carrier. */
   spreadDiseases() {
-    const now = performance.now();
+    const now = Clock.ms;
     for (let i = 0; i < this.players.length; i++) {
       for (let j = i + 1; j < this.players.length; j++) {
         const a = this.players[i], b = this.players[j];
@@ -222,7 +233,7 @@ class Game {
   killPlayer(p, cause) {
     if (!p.alive) return;
     p.alive = false;
-    p.deathAt = performance.now();
+    p.deathAt = Clock.ms;
     p.deathCause = cause;
     p.intent.dx = 0; p.intent.dy = 0;
     this.arena.spawnDebris(p.tx, p.ty, p.color.body, 14);
@@ -238,6 +249,7 @@ class Game {
 
   endRound(winner, timeUp) {
     this.roundWinner = winner;
+    this.roundTimeUp = timeUp;
     this.state = STATE.ROUNDOVER;
     this.stateTimer = 2.4;
     if (winner) {

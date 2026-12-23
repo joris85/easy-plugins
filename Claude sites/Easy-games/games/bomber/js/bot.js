@@ -15,7 +15,7 @@ const Bot = {
     const lv = this.LEVELS[p.botLevel] || this.LEVELS.normal;
     p.bot.t -= dt * 1000;
     if (p.bot.t <= 0) {
-      p.bot.t = lv.interval * (0.85 + Math.random() * 0.3);
+      p.bot.t += lv.interval * (0.85 + Math.random() * 0.3);   // += keeps the pace the same at any frame rate
       this.think(p, game, lv);
     }
   },
@@ -25,14 +25,28 @@ const Bot = {
     const n = a.cols * a.rows;
     const d = new Float64Array(n);
     d.fill(Infinity);
-    for (const b of a.bombs) {
-      const t = b.remote ? 1200 : b.fuse;
-      for (const c of a.blastCells(b)) {
-        const i = a.idx(c.x, c.y);
-        if (t < d[i]) d[i] = t;
+    const times = a.bombs.map((b) => (b.remote ? 1200 : b.fuse));
+    const cells = a.bombs.map((b) => a.blastCells(b));
+    // A bomb lying in another's blast goes off with it, so it is as near as
+    // the earliest bomb in its chain. Bots read each fuse on its own and
+    // walked into chains: one in six of their deaths.
+    for (let pass = 0, changed = true; changed && pass < a.bombs.length; pass++) {
+      changed = false;
+      for (let i = 0; i < a.bombs.length; i++) {
+        for (const c of cells[i]) {
+          for (let j = 0; j < a.bombs.length; j++) {
+            if (j !== i && a.bombs[j].x === c.x && a.bombs[j].y === c.y && times[i] < times[j]) { times[j] = times[i]; changed = true; }
+          }
+        }
       }
     }
-    const now = performance.now();
+    for (let k = 0; k < a.bombs.length; k++) {
+      for (const c of cells[k]) {
+        const i = a.idx(c.x, c.y);
+        if (times[k] < d[i]) d[i] = times[k];
+      }
+    }
+    const now = Clock.ms;
     for (let i = 0; i < n; i++) if (a.flameUntil[i] > now) d[i] = 0;
     return d;
   },
@@ -95,21 +109,18 @@ const Bot = {
     const basic = this.blockedBasic(a, p);
     const cautious = (x, y) => basic(x, y) || danger[a.idx(x, y)] < 520;
 
-    // Detonate a remote bomb if it catches somebody else and not us.
+    // Set off the remote bombs (they all go at once) when none of them reaches
+    // us and one reaches somebody else, or has lain there as long as a fuse. A
+    // bot that only waited for an opponent kept its bombs, and stood still.
     if (p.remote) {
-      for (const b of a.bombs) {
-        if (b.owner !== p.id || !b.remote) continue;
-        const cells = a.blastCells(b);
-        let hitsEnemy = false, hitsSelf = false;
-        for (const c of cells) {
-          for (const q of game.players) {
-            if (!q.alive) continue;
-            if (q.tx === c.x && q.ty === c.y) {
-              if (q.id === p.id) hitsSelf = true; else hitsEnemy = true;
-            }
-          }
-        }
-        if (hitsEnemy && !hitsSelf) { p.intent.boom = true; break; }
+      const mine = a.bombs.filter((b) => b.owner === p.id && b.remote);
+      const hits = (q) => q.alive && mine.some((b) => a.blastCells(b).some((c) => c.x === q.tx && c.y === q.ty));
+      if (mine.length && !hits(p) &&
+          (game.players.some((q) => q !== p && hits(q)) || mine.some((b) => Clock.ms - b.born > CFG.BOMB_FUSE))) {
+        // Stand still for it: walking on carried the bot into its own flames.
+        p.intent.boom = true;
+        this.setStep(p, { dx: 0, dy: 0 });
+        return;
       }
     }
 
@@ -181,7 +192,8 @@ const Bot = {
         const x = i % a.cols, y = (i - x) / a.cols;
         if (!this.softAdjacent(a, x, y)) continue;
         const score = 150 - walk.dist[i] * 10;
-        if (score > bestScore) { bestScore = score; goal = i; }
+        // A tile we could not get away from is no use: a bot stood on it for ever.
+        if (score > bestScore && this.escapeExists(p, a, danger, x, y)) { bestScore = score; goal = i; }
       }
     }
 
@@ -211,6 +223,8 @@ const Bot = {
     p.intent.dy = step.dy;
     // Never both axes at once, the player only walks in four directions.
     if (p.intent.dx !== 0) p.intent.dy = 0;
+    // Reversed controls: a player turns the keys round in his head, so do the better bots.
+    if (p.disease === DISEASE.REVERSE && p.botLevel !== 'easy') { p.intent.dx = -p.intent.dx; p.intent.dy = -p.intent.dy; }
   },
 
   enemyInBlastLine(a, game, p, sx, sy) {
@@ -244,7 +258,8 @@ const Bot = {
     const fake = { x: sx, y: sy, radius, pierce: p.pierce };
     const inBlast = new Set(a.blastCells(fake).map((c) => a.idx(c.x, c.y)));
 
-    const fuse = p.disease === DISEASE.SHORTFUSE ? CFG.FUSE_SHORT : CFG.BOMB_FUSE;
+    // A blast already due here sets the new bomb off early.
+    const fuse = Math.min(p.disease === DISEASE.SHORTFUSE ? CFG.FUSE_SHORT : CFG.BOMB_FUSE, danger[a.idx(sx, sy)]);
     const msPerTile = 1000 * CFG.TILE / p.speed();
     const maxSteps = Math.floor((fuse - 260) / msPerTile);
     if (maxSteps < 1) return false;

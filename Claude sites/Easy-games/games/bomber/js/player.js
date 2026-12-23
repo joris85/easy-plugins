@@ -104,7 +104,7 @@ class Player {
   update(dt, game) {
     if (!this.alive) return;
     const arena = game.arena;
-    const now = performance.now();
+    const now = Clock.ms;
 
     if (this.disease && now > this.diseaseUntil) this.disease = null;
 
@@ -156,6 +156,6 @@ class Player {
 
   infect(kind) {
     this.disease = kind;
-    this.diseaseUntil = performance.now() + CFG.DISEASE_MS;
+    this.diseaseUntil = Clock.ms + CFG.DISEASE_MS;
   }
 }

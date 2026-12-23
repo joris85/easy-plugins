@@ -60,6 +60,7 @@ class UI {
   show(html, opts) {
     this.overlayInner.innerHTML = html;
     this.overlay.classList.remove('hidden');
+    underBar();          // the top bar grows a line once a round is on
     this.overlay.classList.toggle('transparent', !!(opts && opts.transparent));
   }
 
@@ -103,7 +104,8 @@ class UI {
       g.startMatch(this.slots, this.winsTarget);
       return;
     }
-    if (act === 'controls') { this.showControls(g); return; }
+    if (act === 'controls') { Input.refused = null; this.showControls(g); return; }
+    if (act === 'overback') { this.showMatchOver(g); return; }
     if (act === 'menu') { g.toMenu(); return; }
     if (act === 'rematch') {
       Sfx.init(); Sfx.resume();
@@ -150,10 +152,12 @@ class UI {
     }).join('');
 
     this.show(`
-      <div class="card menu">
+      <div class="card wide menu">
         <h1>Easy <span>Bomber</span></h1>
         <p class="tag">Blow up the maze, grab the power-ups, be the last one standing.</p>
         ${rows}
+        ${Touch.available && this.slots.filter((s) => s.type === 'human').length > 1
+          ? '<p class="tag" style="margin:0 0 8px">The on-screen buttons drive the first human player. The others need a keyboard.</p>' : ''}
         <div class="winsRow">
           <span>Rounds to win</span>
           <div class="seg">
@@ -199,7 +203,7 @@ class UI {
   showHelp(game) {
     // Opened mid-match the card goes back to the pause screen, not the menu,
     // so reading the rules never throws a match away.
-    this.helpBack = game && game.state === STATE.PAUSED ? 'pauseback' : 'menu';
+    this.helpBack = !game ? 'menu' : game.state === STATE.PAUSED ? 'pauseback' : game.state === STATE.MATCHOVER ? 'overback' : 'menu';
     this.show(`
       <div class="card wide">
         <h2>How to play</h2>
@@ -212,6 +216,10 @@ class UI {
               <li>Blasts stop at steel pillars and eat one brick wall.</li>
               <li>You can step off your own bomb, but not back onto it.</li>
               <li>When the clock hits 36 seconds, steel blocks rain down and crush anyone underneath.</li>
+              <li>Last one standing takes the round. If the clock runs out, or the last
+                  players go together, nobody does.</li>
+              <li>Your keys are on the start card, and Controls there changes them.
+                  The second key sets off your bombs once you hold a Remote.</li>
             </ul>
           </div>
           <div>
@@ -224,7 +232,9 @@ class UI {
               <li><b>Remote</b> blow your bombs when you choose</li>
               <li><b>Pierce</b> blast punches through brick walls</li>
               <li><b>Vest</b> flames cannot hurt you this round</li>
-              <li><b>Skull</b> a random illness for 13 seconds, bump into someone to pass it on</li>
+              <li><b>Skull</b> a random illness for 13 seconds, bump into someone to pass it on:
+                  too fast, too slow, steering reversed, bombs dropping by themselves,
+                  no bombs at all, a short fuse or a tiny blast</li>
             </ul>
           </div>
         </div>
@@ -267,7 +277,8 @@ class UI {
     this.show(`
       <div class="card">
         <h2><span style="color:${w.color.body}">${w.name}</span> wins the match</h2>
-        <p class="tag">${game.players.map((p) => p.name + ' ' + p.wins).join(' · ')}</p>
+        <div class="scores" style="margin-bottom:12px">${game.players.map((p) =>
+          `<span class="sc"><i style="background:${p.color.body}"></i>${p.wins}</span>`).join('')}</div>
         <div class="btnRow">
           <button class="primary" data-act="rematch">Rematch</button>
           <button data-act="menu">Menu</button>

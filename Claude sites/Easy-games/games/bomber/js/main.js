@@ -27,9 +27,15 @@
 
   btnMute.addEventListener('click', () => setMute(!Sfx.muted));
   btnPause.addEventListener('click', () => game.togglePause());
-  btnMenu.addEventListener('click', () => game.toMenu());
+  // Mid-match, Menu opens the pause card (which has Quit to menu) instead of
+  // throwing the match away on one stray click.
+  btnMenu.addEventListener('click', () => {
+    if (game.inMatch()) game.togglePause();
+    else if (game.state === STATE.PAUSED) ui.showPause();
+    else game.toMenu();
+  });
   document.getElementById('btnHelp').addEventListener('click', () => {
-    if (game.state === STATE.PLAYING) game.togglePause();
+    if (game.inMatch()) game.togglePause();
     ui.showHelp(game);
   });
 
@@ -45,7 +51,12 @@
     Sfx.resume();
     if (Input.capture) return;
     if (e.code === 'Escape') {
-      if (game.state === STATE.PLAYING || game.state === STATE.PAUSED) game.togglePause();
+      if (game.inMatch() || game.state === STATE.PAUSED) game.togglePause();
+      return;
+    }
+    if (e.code === 'Enter' && !e.repeat && game.state === STATE.MENU) {
+      const b = document.querySelector('#overlay [data-act="start"]');
+      if (b) b.click();
       return;
     }
     if (e.code === 'KeyM' && !boundToAnyPlayer('KeyM')) setMute(!Sfx.muted);

@@ -130,7 +130,7 @@ class Arena {
 
   flameAt(x, y) {
     if (!this.inBounds(x, y)) return false;
-    return this.flameUntil[this.idx(x, y)] > performance.now();
+    return this.flameUntil[this.idx(x, y)] > Clock.ms;
   }
 
   /** Solid from the point of view of a given player id (bombs can be walked off). */
@@ -167,7 +167,7 @@ class Arena {
       radius: p.disease === DISEASE.LOWPOWER ? 1 : p.fire,
       pierce: p.pierce,
       remote: p.remote,
-      born: performance.now(),
+      born: Clock.ms,
       vel: null,
       target: null,
       pass: new Set()
@@ -212,6 +212,12 @@ class Arena {
     bomb.target = null;
     bomb.px = centerOf(bomb.x);
     bomb.py = centerOf(bomb.y);
+    // Same as a landed block: an edge under the bomb would hold him there.
+    for (const p of this.game.players) {
+      if (!p.alive || bomb.pass.has(p.id) || !this.overlapsTile(p, bomb.x, bomb.y)) continue;
+      if (p.tx !== bomb.x) p.px = centerOf(p.tx);
+      if (p.ty !== bomb.y) p.py = centerOf(p.ty);
+    }
   }
 
   /** The cells a bomb would set on fire right now, without changing anything. */
@@ -240,7 +246,7 @@ class Arena {
     const owner = this.game && this.game.byId[bomb.owner];
     if (owner) owner.bombsActive = Math.max(0, owner.bombsActive - 1);
 
-    const now = performance.now();
+    const now = Clock.ms;
     const until = now + CFG.FLAME_MS;
     const touched = [];
 
@@ -284,7 +290,7 @@ class Arena {
     if (!this.inBounds(x, y)) return;
     const i = this.idx(x, y);
     this.flameUntil[i] = Math.max(this.flameUntil[i], until);
-    this.flames.push({ x, y, kind, dir, born: performance.now(), until });
+    this.flames.push({ x, y, kind, dir, born: Clock.ms, until });
     touched.push({ x, y });
   }
 
@@ -335,7 +341,7 @@ class Arena {
   /* ---------- per frame ---------- */
 
   update(dt, game) {
-    const now = performance.now();
+    const now = Clock.ms;
 
     // Bombs: fuse, sliding. Walk a snapshot, because one bomb going off can
     // chain others out of this.bombs from anywhere in the list.
@@ -392,6 +398,11 @@ class Arena {
   }
 
   moveBomb(b, dt, game) {
+    // Somebody stepped in the way, or a block or bomb got there first.
+    if (this.solidForBomb(b.target.x, b.target.y, b) || this.playerBlocks(game, b.target.x, b.target.y)) {
+      this.stopBomb(b);
+      return;
+    }
     const step = CFG.KICK_SPEED * dt;
     const tx = centerOf(b.target.x), ty = centerOf(b.target.y);
     b.px = approach(b.px, tx, step);
@@ -447,7 +458,14 @@ class Arena {
     }
 
     for (const p of game.players) {
-      if (p.alive && tileOf(p.px) === f.x && tileOf(p.py) === f.y) game.killPlayer(p, 'crushed');
+      if (!p.alive) continue;
+      if (tileOf(p.px) === f.x && tileOf(p.py) === f.y) { game.killPlayer(p, 'crushed'); continue; }
+      // Clipped by the block but not under it: shoved back onto your own tile.
+      // You used to stay half inside the steel, alive and unable to move.
+      if (this.overlapsTile(p, f.x, f.y)) {
+        if (tileOf(p.px) !== f.x) p.px = centerOf(tileOf(p.px));
+        if (tileOf(p.py) !== f.y) p.py = centerOf(tileOf(p.py));
+      }
     }
 
     this.spawnDebris(f.x, f.y, '#6f7a90', 8);

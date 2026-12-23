@@ -6,7 +6,7 @@ const Render = {
   draw(ctx, game) {
     const T = CFG.TILE;
     const a = game.arena;
-    const now = performance.now();
+    const now = Clock.ms;
 
     ctx.save();
     if (a.shake > 0.2) {
