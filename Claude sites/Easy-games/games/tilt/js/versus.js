@@ -15,10 +15,11 @@
    careless drop can arm them by accident.
 
    The engine resolves each drop instantly and returns an ordered event list,
-   every event stamped with the board it happened on. Both players may drop at
-   any moment; the engine serialises them and the queue below plays them back in
-   order against two display copies. So neither player ever waits for the other,
-   and the animation can never disagree with the simulation. */
+   every event stamped with the board it happened on. Each side has its own
+   animation queue, so the two boards animate at the same time and a press is
+   only held back while the presser's OWN board is still moving - including a
+   throw on its way to them that has not landed yet. A throw's landing waits for
+   the launch on the other board to finish, so the flight stays one path. */
 
 (function () {
   const R = TiltRules;
@@ -29,15 +30,26 @@
   const GAP = 56;                                  // the space the attacks fly across
   const ORIGIN = [0, G.W + GAP];
   const CANVAS_W = G.W * 2 + GAP;
+  /* A strip above both boards for each player's name, score and level. Drawn
+     on the board they sat on top of the depot marbles. */
+  const TOP = 30;
 
+  /* The height thrown marbles travel at, shared by the launch and the landing. */
+  const TRAVEL_LANE = G.ceilingY + 2;
+
+  /* Seconds each event holds its board, the same as the solo game. land and
+     launch are only fallbacks: durationOf() times those by distance. */
   const DUR = {
-    land: 0.34, launch: 0.46, tilt: 0.22, clear: 0.40,
-    merge: 0.34, blast: 0.30, wrap: 0.01, cross: 0.01, tint: 0.20,
-    jokerise: 0.20, level: 0.45, overflow: 0.60,
-    starclear: 0.80, arm: 0.26, cascadeCapped: 0.01, reload: 0.01, fizzle: 0.22,
+    land: 0.36, launch: 0.40, tilt: 0.18, clear: 0.34,
+    merge: 0.30, blast: 0.28, wrap: 0.01, cross: 0.01, tint: 0.18,
+    jokerise: 0.18, level: 0.35, overflow: 0.60,
+    starclear: 0.90, arm: 0.20, cascadeCapped: 0.01, reload: 0.01, fizzle: 0.20,
     earn: 0.40, inert: 0.18, tower: 0.45, twister: 0.50,
     level0: 0.25, blocked: 0.30, blackout: 0.40, darken: 0.30
   };
+
+  /** The catalogue name of a kind, for the flashes that say what arrived. */
+  const nameOf = (kind) => { const r = V.MARBLE_INFO.find((x) => x[0] === kind); return r ? r[1] : kind; };
 
   /* The two modes are the manual's two modes, and they differ in more than the
      marble that crosses. Arcade is survival: the last player standing wins,
@@ -70,11 +82,12 @@
      an eliminated player drops out and the other may play on alone, so the
      round only ends when both have fallen - and the survivor gets their chance
      at the higher score, which is what "highest score wins" needs to mean. */
-  function roundIsOver(pair, m) {
+  function roundIsOver(pair, m, po) {
     if (m !== 'competition') return pair[0].over || pair[1].over;
     if (pair[0].over && pair[1].over) return true;
     // One is out and the other has used up the drops the round allows them.
-    return !!(playOn && playOn.left <= 0);
+    const p = po === undefined ? playOn : po;
+    return !!(p && p.left <= 0);
   }
 
   /* How long the survivor plays on. The manual gives them "the option" to
@@ -83,9 +96,11 @@
      survivor-wins (59 of 60). One level's worth of drops to bank a score is the
      option without the spectating. */
   const PLAY_ON_DROPS = 50;
-  let playOn = null;               // { side, left } while one player is out
+  let playOn = null;               // { side, left, shown } while one player is out
 
-  const nowSeconds = () => performance.now() / 1000;
+  /* Game time: it stops behind the Pause, rules and Marbles cards. The wall
+     clock did not, so the bonus lamps went out behind a pause. */
+  const nowSeconds = () => Loop.time;
 
   /** The mode's rules, applied to both boards of a pair (new, resumed, or backdrop). */
   function applyMode(pair, m) {
@@ -104,9 +119,10 @@
   let particles = [[], []];
   let flash = [[], []];
   let shake = [0, 0];
-  let queue = [];
-  let anim = null;
-  let state = 'menu';             // menu | play | anim | over
+  let queues = [[], []];          // each side's events still to play, in engine order
+  let anims = [null, null];       // the event each side is playing now
+  let chainSteps = [0, 0];        // clears, blasts and throws played so far, per side
+  let state = 'menu';             // menu | play | over (a side animating is busy(side))
   let mode = 'arcade';
   let wins = [0, 0];
   let menuSave = null;            // the match showMenu restored, reused on resume
@@ -117,10 +133,10 @@
     name: 'Tilt Versus',
     // Two boards need roughly twice the room of one. Without widening the page
     // column as well, the pair renders smaller than a single board does.
-    width: CANVAS_W, height: G.H, max: 1760, pad: 186, wrapMax: 1760,
+    width: CANVAS_W, height: G.H + TOP, max: 1760, pad: 186, wrapMax: 1760,
     tools: ['sound', 'pause', 'help'],
     root: 'index.html',
-    foot: '<b>Player 1</b> A / D to carry, S to drop &middot; <b>Player 2</b> arrow keys to carry, down to drop',
+    foot: '<b>Player 1</b> A / D to carry, S to drop &middot; <b>Player 2</b> arrow keys to carry, down to drop &middot; <b>R</b> twice restarts the round',
     rules: `
       <ul>
         <li>Two boards, one ring. Your right edge is their left edge, and your
@@ -189,7 +205,7 @@
   }
 
   function newRound() {
-    clearMatch();
+    restartAsked = -10;
     const seed = (Math.random() * 1e9) | 0;
     // Different seeds, so the two players are not handed an identical game and
     // reduced to racing the same script.
@@ -204,21 +220,32 @@
     particles = [[], []];
     flash = [[], []];
     shake = [0, 0];
-    queue = []; anim = null;
+    queues = [[], []]; anims = [null, null]; chainSteps = [0, 0];
     ghostCache = [null, null];
     playOn = null;
     state = 'play';
+    // The boards of the last round are gone; the tally is not. Saving it now
+    // means a refresh before the first drop still knows the match score.
+    saveTally();
     Shell.hide();
     updateHud();
   }
 
+  /** A display copy, including what the player has SEEN of score and defeat. */
   function viewFrom(b) {
     return {
+      cols: b.cols,
       stacks: b.stacks.map((c) => c.slice()),
       tilt: b.tilt.slice(),
-      tiltTarget: b.tilt.slice()
+      tiltTarget: b.tilt.slice(),
+      over: !!b.over,
+      score: b.score,
+      level: b.level,
+      darkUntil: b.darkUntil || 0
     };
   }
+
+  const busy = (s) => !!anims[s] || queues[s].length > 0;
 
   /* ---------- saving a match ---------- */
 
@@ -232,7 +259,7 @@
 
   function saveMatch() {
     if (!boards || state === 'menu' || state === 'over') return;
-    if (roundIsOver(boards, mode)) return;
+    if (roundIsOver(boards, mode)) { saveTally(); return; }
     boards[0].crane = cranes[0];
     boards[1].crane = cranes[1];
     try {
@@ -243,24 +270,39 @@
     } catch (e) { /* private mode or quota: not worth interrupting play over */ }
   }
 
+  /* Between rounds only the tally is worth keeping: the boards are finished,
+     but "2 - 1" is the match. Without this a refresh on the round-over card,
+     or before the next round's first drop, lost the score. */
+  function saveTally() {
+    try {
+      localStorage.setItem(MATCH_KEY, JSON.stringify({ v: 1, mode, wins: wins.slice(), playOn: null, boards: null }));
+    } catch (e) { /* ignore */ }
+  }
+
   function loadMatch() {
     try {
       const raw = localStorage.getItem(MATCH_KEY);
       if (!raw) return null;
       const d = JSON.parse(raw);
-      if (!d || d.v !== 1 || !MODES[d.mode] || !Array.isArray(d.boards) || d.boards.length !== 2) return null;
+      if (!d || d.v !== 1 || !MODES[d.mode]) return null;
+      const w = Array.isArray(d.wins) && d.wins.length === 2 && d.wins.every((x) => Number.isInteger(x) && x >= 0)
+        ? d.wins.slice() : [0, 0];
+      // A tally alone: offered only when there is a score to go back to.
+      if (d.boards == null) return w[0] + w[1] > 0 ? { tallyOnly: true, mode: d.mode, wins: w } : null;
+      if (!Array.isArray(d.boards) || d.boards.length !== 2) return null;
       const a = R.restore(d.boards[0]);
       const z = R.restore(d.boards[1]);
+      const po = d.playOn && (d.playOn.side === 0 || d.playOn.side === 1) && Number.isInteger(d.playOn.left)
+        ? { side: d.playOn.side, left: Math.max(0, d.playOn.left) } : null;
       // Either half failing invalidates the whole match: a restored board paired
-      // with a fresh one is not the game anybody left.
-      if (!a || !z || roundIsOver([a, z], d.mode)) return null;
+      // with a fresh one is not the game anybody left. Judged on the SAVED
+      // play-on, not on whatever this page last had in memory.
+      if (!a || !z || roundIsOver([a, z], d.mode, po)) return null;
       if (!a.dropped && !z.dropped) return null;
       R.link(a, z, MODES[d.mode].attack);
       applyMode([a, z], d.mode);
-      const po = d.playOn && (d.playOn.side === 0 || d.playOn.side === 1) && Number.isInteger(d.playOn.left)
-        ? { side: d.playOn.side, left: Math.max(0, d.playOn.left) } : null;
-      return { boards: [a, z], mode: d.mode, playOn: po,
-               wins: Array.isArray(d.wins) && d.wins.length === 2 ? d.wins.slice() : [0, 0] };
+      if (po) po.shown = true;
+      return { boards: [a, z], mode: d.mode, playOn: po, wins: w };
     } catch (e) { return null; }
   }
 
@@ -271,6 +313,7 @@
   function resumeMatch(saved) {
     const m = saved || loadMatch();
     if (!m) { newRound(); return; }
+    if (m.tallyOnly) { mode = m.mode; wins = m.wins.slice(); menuSave = null; newRound(); return; }
     boards = m.boards;
     mode = m.mode;
     wins = m.wins;
@@ -283,8 +326,9 @@
     particles = [[], []];
     flash = [[], []];
     shake = [0, 0];
-    queue = []; anim = null;
+    queues = [[], []]; anims = [null, null]; chainSteps = [0, 0];
     ghostCache = [null, null];
+    restartAsked = -10;
     menuSave = null;
     state = 'play';
     Shell.hide();
@@ -296,20 +340,22 @@
 
   /* ---------- input ---------- */
 
-  function moveCrane(side, d) {
-    if (state !== 'play' && state !== 'anim') return;
+  function moveCrane(side, d, held) {
+    if (state !== 'play') return;
     if (boards[side].over) return;
+    // A held key stops at the wall; only a deliberate tap wraps round.
+    if (held && (cranes[side] + d < 0 || cranes[side] + d >= G.cols)) return;
     cranes[side] = ((cranes[side] + d) % G.cols + G.cols) % G.cols;
     Sfx.tick(false);
   }
 
   function dropFor(side) {
-    const b = boards[side];
-    if (b.over) return;
-    // Buffer one drop rather than discarding it, so a long cascade on either
-    // board does not swallow this player's input with no feedback.
-    if (state === 'anim') { pending[side] = true; return; }
     if (state !== 'play') return;
+    const b = boards[side];
+    if (b.over || roundIsOver(boards, mode)) return;
+    // Held back only while THIS player's board is still moving, an incoming
+    // throw included. The other board animating never holds anybody up.
+    if (busy(side)) { pending[side] = true; return; }
     if (!b.held) {
       // An empty crane picks up rather than drops. Only ever true at the start
       // of a round, before this player has touched anything.
@@ -322,122 +368,209 @@
     }
     const events = R.dropFromDepot(b, cranes[side], nowSeconds());
     if (!events.length || events[0].type === 'rejected') return;
-    // The engine resolves instantly, so a round can already be decided while the
-    // ending is still animating. Drop the save now, or refreshing during that
-    // second would rewind to before the losing drop.
-    if (playOn && side === playOn.side) playOn.left--;
+    // Counted from the moment the overload is shown, so the survivor gets the
+    // number of drops the banner promises.
+    if (playOn && playOn.shown && side === playOn.side) playOn.left--;
     if (!playOn && (b.over || boards[1 - side].over) && mode === 'competition') {
-      // Competition: one player is out, the other plays on for the score, for
-      // one level's worth of drops.
+      // Competition: one player is out, the other plays on for the score. The
+      // banner and the count both wait until the overload is SHOWN.
       const out = b.over ? side : 1 - side;
-      playOn = { side: 1 - out, left: PLAY_ON_DROPS };
-      Shell.banner(NAMES[out] + ' is out - ' + NAMES[1 - out] + ' plays on for ' + PLAY_ON_DROPS + ' drops');
+      playOn = { side: 1 - out, left: PLAY_ON_DROPS, shown: false };
     }
-    if (roundIsOver(boards, mode)) clearMatch();
-    queue = queue.concat(events);
+    // The engine resolves instantly, so a round can already be decided while
+    // the ending is still animating. Keep only the tally now, or refreshing in
+    // that second would rewind to before the losing drop.
+    if (roundIsOver(boards, mode)) saveTally();
+    distribute(events);
+  }
+
+  /* Hand one drop's events to the two queues, in engine order per side. A
+     throw that crosses becomes a launch on one side and a landing on the
+     other; the landing waits for the launch, so the marble never lands before
+     it has been seen to leave. */
+  function distribute(events) {
     installDisplayHolds(events);
-    state = 'anim';
-    nextEvent();
+    for (let i = 0; i < events.length; i++) {
+      const ev = events[i];
+      queues[ev.side].push(ev);
+      if (ev.type === 'launch' && ev.toSide !== ev.side) {
+        ev._gate = { done: false };
+        const land = events[i + 1];
+        if (land && land.type === 'land' && land.side === ev.toSide) land._wait = ev._gate;
+      }
+    }
+    for (let s = 0; s < 2; s++) if (!anims[s] && queues[s].length) nextEvent(s);
+  }
+
+  /* R restarts the ROUND, unscored, and either player can reach it, so it asks
+     first: one stray press used to void a round somebody was losing. */
+  let restartAsked = -10;
+  function askRestart() {
+    if ((!boards[0].dropped && !boards[1].dropped) || Loop.time - restartAsked < 2.5) {
+      restartAsked = -10;
+      newRound();
+      return;
+    }
+    restartAsked = Loop.time;
+    Shell.banner('Press R again to restart this round - it will not count');
   }
 
   window.addEventListener('keydown', (e) => {
     if (state === 'menu' || state === 'over') return;
-    if (e.code === 'KeyA') moveCrane(0, -1);
-    if (e.code === 'KeyD') moveCrane(0, 1);
-    if (e.code === 'KeyS' || e.code === 'Space') { e.preventDefault(); dropFor(0); }
-    if (e.code === 'ArrowLeft') moveCrane(1, -1);
-    if (e.code === 'ArrowRight') moveCrane(1, 1);
-    if (e.code === 'ArrowDown') { e.preventDefault(); dropFor(1); }
-    if (e.code === 'KeyR') newRound();
+    if (e.code === 'KeyA') moveCrane(0, -1, e.repeat);
+    if (e.code === 'KeyD') moveCrane(0, 1, e.repeat);
+    // One press, one drop: a held key repeats, and every repeat was a drop.
+    if (e.code === 'KeyS' || e.code === 'Space') { e.preventDefault(); if (!e.repeat) dropFor(0); }
+    if (e.code === 'ArrowLeft') moveCrane(1, -1, e.repeat);
+    if (e.code === 'ArrowRight') moveCrane(1, 1, e.repeat);
+    if (e.code === 'ArrowDown') { e.preventDefault(); if (!e.repeat) dropFor(1); }
+    if (e.code === 'KeyR' && !e.repeat) askRestart();
   });
 
   Shell.canvas.addEventListener('pointerdown', (e) => {
-    if (state !== 'play' && state !== 'anim') return;
+    if (state !== 'play') return;
     const p = Touch.canvasPos(Shell.canvas, e);
     const side = p.x < ORIGIN[1] - GAP / 2 ? 0 : 1;
+    if (boards[side].over) return;                 // an eliminated board takes no input
     const col = Math.round((p.x - ORIGIN[side] - G.firstX) / G.pitch);
     if (col < 0 || col >= G.cols) return;
     if (col === cranes[side]) dropFor(side);
     else { cranes[side] = col; ghostCache[side] = null; Sfx.tick(false); }
   });
 
-  /* ---------- animation queue ---------- */
+  /* ---------- animation queues ---------- */
 
-  function findMarble(id) {
-    for (const v of views) {
-      for (const stack of v.stacks) for (const m of stack) if (m.id === id) return m;
-    }
-    return null;
-  }
-
-  /* Hold the appearance the player should still be seeing, for events that
-     change a marble the simulation has already moved past. */
+  /* The engine resolves the whole cascade at once, and tint, jokerise and the
+     Leveller change marbles in place. Pin the old look (colour, kind AND
+     weight) now and release it when that event plays. Marbles are looked up in
+     the picture on screen, plus whatever is still queued from an earlier drop -
+     a thrower can drop again while the last throw is waiting to land - plus
+     whatever arrives during this one. */
   function installDisplayHolds(events) {
+    const byId = new Map();
+    const note = (ev) => {
+      if (ev.marble) byId.set(ev.marble.id, ev.marble);
+      if (ev.type === 'tower') for (const c of ev.cells) byId.set(c.marble.id, c.marble);
+    };
+    for (const v of views) for (const stack of v.stacks) for (const m of stack) byId.set(m.id, m);
+    for (const a of anims) if (a) note(a.ev);
+    for (const q of queues) q.forEach(note);
     for (const ev of events) {
+      note(ev);
       if (!ev.before) continue;
+      ev._held = [];
       for (const b of ev.before) {
-        const m = findMarble(b.id);
-        if (m) m._disp = { colour: b.colour, kind: b.kind == null ? m.kind : b.kind };
+        const m = byId.get(b.id);
+        if (!m) continue;
+        ev._held.push([m, b]);
+        if (!m._disp) m._disp = heldLook(m, b);      // the first change of a chain wins
       }
     }
+  }
+
+  /* A Leveller's "before" carries only a weight. Without falling back to the
+     marble's own colour and kind the hold drew as nothing and threw every frame. */
+  function heldLook(m, b) {
+    return {
+      colour: b.colour == null ? m.colour : b.colour,
+      kind: b.kind == null ? m.kind : b.kind,
+      weight: b.weight == null ? m.weight : b.weight
+    };
   }
 
   function releaseDisplayHold(ev) {
-    if (!ev.before) return;
-    for (const b of ev.before) {
-      const m = findMarble(b.id);
-      if (m) delete m._disp;
+    for (const [m] of ev._held || []) {
+      delete m._disp;
+      // Changed again later: hand over to that change's "before".
+      let hit = null;
+      for (const q of queues) {
+        for (const later of q) { hit = (later._held || []).find((h) => h[0] === m); if (hit) break; }
+        if (hit) break;
+      }
+      if (hit) m._disp = heldLook(m, hit[1]);
     }
   }
 
-  function nextEvent() {
-    if (!queue.length) {
-      anim = null;
-      verifyViews();
-      if (roundIsOver(boards, mode)) return roundOver();
-      state = 'play';
-      updateHud();
-      saveMatch();                         // settled, so this is a safe point
-      for (let s = 0; s < 2; s++) {
-        if (pending[s]) { pending[s] = false; dropFor(s); return; }
-      }
-      return;
-    }
-    const ev = queue.shift();
+  function nextEvent(s) {
+    const q = queues[s];
+    if (!q.length) return settle(s);
+    // An incoming throw lands only once its launch has finished on the other board.
+    if (q[0]._wait && !q[0]._wait.done) { anims[s] = null; return; }
+    const ev = q.shift();
     if (DUR[ev.type] == null) {
       // Never fail silently. A missing handler means a display copy stops
       // matching its board and nothing downstream would ever notice.
       console.warn('Easy Tilt Versus: no handler for event "' + ev.type + '" - resyncing');
-      resyncViews();
+      resyncView(s);
     }
-    anim = { ev, t: 0, dur: DUR[ev.type] == null ? 0.25 : DUR[ev.type] };
+    anims[s] = { ev, t: 0, dur: durationOf(ev) };
+    if (ev.type === 'clear' || ev.type === 'blast' || ev.type === 'launch') chainSteps[s]++;
     beginEvent(ev);
-    if (anim.dur <= 0.02) { completeEvent(ev); nextEvent(); }
+    // See-saws that settle one after another tip together.
+    while (ev.type === 'tilt' && q.length && q[0].type === 'tilt') beginEvent(q.shift());
+    if (anims[s].dur <= 0.02) { completeEvent(ev); nextEvent(s); }
   }
 
-  /** Both display copies must equal their boards after every settled move. */
-  function verifyViews() {
-    for (let s = 0; s < 2; s++) {
-      const b = boards[s], v = views[s];
-      for (let c = 0; c < b.cols; c++) {
-        if (v.stacks[c].length !== b.stacks[c].length) return reportDrift(s, c);
-        for (let r = 0; r < b.stacks[c].length; r++) {
-          if (v.stacks[c][r] !== b.stacks[c][r]) return reportDrift(s, c);
-        }
+  /** One side has nothing left to play. */
+  function settle(s) {
+    anims[s] = null;
+    chainSteps[s] = 0;
+    verifyView(s);
+    views[s].score = boards[s].score;
+    views[s].level = boards[s].level;
+    updateHud();
+    if (state !== 'play') return;
+    if (roundIsOver(boards, mode)) {
+      if (!busy(0) && !busy(1)) roundOver();
+      return;
+    }
+    if (!busy(1 - s)) saveMatch();            // both settled: a safe point
+    if (pending[s]) {
+      pending[s] = false;
+      // The overload warning is drawn only between drops, so a buffered press
+      // was the one way to die without ever seeing the red cross.
+      const b = boards[s];
+      const p = b.held && !b.over ? R.predictDrop(b, cranes[s]) : null;
+      if (p && p.fatal) Shell.banner(NAMES[s] + ': that drop would overload');
+      else dropFor(s);                        // into wherever the crane is NOW
+    }
+  }
+
+  /** How long an event holds its board. A fall or a throw takes as long as its distance. */
+  function durationOf(ev) {
+    let d = DUR[ev.type] == null ? 0.25 : DUR[ev.type];
+    const v = views[ev.side];
+    if (ev.type === 'land') {
+      const toY = V.rowY(V.animCupY(v.tilt[ev.col >> 1], ev.col), ev.row);
+      const fall = toY - (ev.flown ? TRAVEL_LANE : G.craneY + 12);
+      d = 0.16 + 0.20 * Math.sqrt(Math.min(1, Math.max(0, fall / 327)));
+    } else if (ev.type === 'launch') {
+      d = 0.30 + 0.025 * Math.min(8, ev.distance || 1);
+    }
+    if (d <= 0.02) return d;
+    // Each further step of a chain plays a little quicker, down to 60%.
+    return d * Math.max(0.6, 1 - 0.1 * chainSteps[ev.side]);
+  }
+
+  /** A side's display copy must equal its board whenever that side is at rest. */
+  function verifyView(s) {
+    const b = boards[s], v = views[s];
+    for (let c = 0; c < b.cols; c++) {
+      if (v.stacks[c].length !== b.stacks[c].length) return reportDrift(s, c);
+      for (let r = 0; r < b.stacks[c].length; r++) {
+        if (v.stacks[c][r] !== b.stacks[c][r]) return reportDrift(s, c);
       }
     }
   }
 
   function reportDrift(side, col) {
     console.warn('Easy Tilt Versus: display drifted at side ' + side + ' column ' + col + ' - resyncing');
-    resyncViews();
+    resyncView(side);
   }
 
-  function resyncViews() {
-    for (let s = 0; s < 2; s++) {
-      for (let c = 0; c < boards[s].cols; c++) views[s].stacks[c] = boards[s].stacks[c].slice();
-      for (let i = 0; i < boards[s].tilt.length; i++) views[s].tiltTarget[i] = boards[s].tilt[i];
-    }
+  function resyncView(s) {
+    for (let c = 0; c < boards[s].cols; c++) views[s].stacks[c] = boards[s].stacks[c].slice();
+    for (let i = 0; i < boards[s].tilt.length; i++) views[s].tiltTarget[i] = boards[s].tilt[i];
   }
 
   function beginEvent(ev) {
@@ -488,8 +621,15 @@
         Sfx.tick(false);
         break;
       case 'overflow':
+        // Defeat is shown when it is SEEN, not when the engine knew it.
         Sfx.die();
         shake[s] = Math.min(14, shake[s] + 10);
+        views[s].over = true;
+        if (playOn && !playOn.shown && playOn.side === 1 - s && !boards[1 - s].over) {
+          playOn.shown = true;
+          Shell.banner(NAMES[s] + ' is out - ' + NAMES[1 - s] + ' plays on for ' + PLAY_ON_DROPS + ' drops');
+          updateHud();
+        }
         break;
       case 'level':
         Sfx.roundStart();
@@ -509,6 +649,9 @@
         spawnSparks(s, xOf(s, ev.col), slotY(s, ev.col, view.stacks[ev.col].length - 1));
         break;
       }
+      case 'launch':
+        if (ev._gate) ev._gate.done = true;    // the other board may now catch it
+        break;
       case 'clear':
       case 'blast': {
         for (const c of ev.cells) {
@@ -518,12 +661,13 @@
         removeFromView(s, ev.cells);
         if (ev.gain) {
           flash[s].push({ x: xOf(s, ev.cells[0].col), y: slotY(s, ev.cells[0].col, ev.cells[0].row),
-                          text: '+' + ev.gain, t: 0, chain: ev.chain });
+                          text: '+' + ev.gain, t: 0, chain: ev.bonus || 1 });
         }
         break;
       }
       case 'tint':
       case 'jokerise':
+      case 'level0':
         releaseDisplayHold(ev);
         Sfx.kick();
         break;
@@ -542,17 +686,18 @@
         break;
       }
       case 'cross': {
-        // The marble is now the other player's problem. Say so where they will
-        // see it, not where it left from.
+        // The marble is now the other player's problem. Say what it is, where
+        // they will see it.
         flash[ev.toSide].push({ x: xOf(ev.toSide, ev.to), y: G.ceilingY + 40,
-                                text: ev.armed ? 'INCOMING!' : (ev.marble.kind === K.HEART ? 'a gift' : 'stone'),
+                                text: ev.armed ? 'INCOMING: ' + nameOf(ev.was)
+                                     : (ev.marble.kind === K.HEART ? 'a Heart' : 'a Stone'),
                                 t: 0, chain: ev.armed ? 3 : 2 });
         shake[ev.toSide] = Math.min(10, shake[ev.toSide] + 5);
         break;
       }
       case 'earn': {
         flash[s].push({ x: xOf(s, ev.col), y: G.ceilingY + 70,
-                        text: ev.attack ? 'weapon earned' : 'extra earned', t: 0, chain: ev.attack ? 3 : 1 });
+                        text: nameOf(ev.kind) + (ev.attack ? ' - throw it' : ''), t: 0, chain: ev.attack ? 3 : 1 });
         break;
       }
       case 'tower': {
@@ -561,9 +706,7 @@
         break;
       }
       case 'twister': {
-        // What left, then where it landed, in the engine's own order. Rebuilding
-        // the view from the finished board here instead put every later event
-        // of the same cascade out of step with what it was animating.
+        // What left, then where it landed, in the engine's own order.
         removeFromView(s, ev.taken);
         for (const c of ev.landed) view.stacks[c.col].push(c.marble);
         break;
@@ -575,16 +718,15 @@
                         text: 'inert here - throw it', t: 0, chain: 1 });
         break;
       }
+      case 'blackout':
+        view.darkUntil = ev.until;
+        break;
       case 'blocked': {
         for (const c of ev.cols) {
           flash[s].push({ x: xOf(s, c), y: G.ceilingY + 44, text: 'sealed', t: 0, chain: 2 });
         }
         break;
       }
-      case 'level0':
-      case 'blackout':
-      case 'darken':
-        break;
       default:
         break;
     }
@@ -653,8 +795,9 @@
       if (boards && state !== 'menu' && R.tickBonus(boards[s], nowSeconds())) lampsChanged = true;
       if (shake[s] > 0) shake[s] = Math.max(0, shake[s] - dt * 40);
       const v = views[s];
+      const h = hurry(s);
       for (let i = 0; i < v.tiltTarget.length; i++) {
-        v.tilt[i] = approach(v.tilt[i], v.tiltTarget[i], dt * 5.5);
+        v.tilt[i] = approach(v.tilt[i], v.tiltTarget[i], dt * 9 * h);
       }
       for (let i = particles[s].length - 1; i >= 0; i--) {
         const p = particles[s][i];
@@ -670,10 +813,24 @@
       }
     }
     if (lampsChanged) updateHud();
-    if (anim) {
-      anim.t += dt / anim.dur;
-      if (anim.t >= 1) { completeEvent(anim.ev); nextEvent(); }
+    if (state === 'menu') return;
+    for (let s = 0; s < 2; s++) {
+      const a = anims[s];
+      if (a) {
+        a.t += dt * hurry(s) / a.dur;
+        if (a.t >= 1) { completeEvent(a.ev); nextEvent(s); }
+      } else if (queues[s].length) {
+        nextEvent(s);                            // a landing whose launch has now finished
+      }
     }
+  }
+
+  /* A press waiting on this side plays the rest at double speed - and so does
+     a launch the OTHER player is waiting to catch. */
+  function hurry(s) {
+    if (pending[s]) return 2;
+    const head = queues[1 - s][0];
+    return pending[1 - s] && head && head._wait && !head._wait.done ? 2 : 1;
   }
 
   function approach(a, b, k) {
@@ -689,7 +846,8 @@
 
   function drawMatch() {
     ctx.fillStyle = '#0e1420';
-    ctx.fillRect(0, 0, CANVAS_W, G.H);
+    ctx.fillRect(0, 0, CANVAS_W, G.H + TOP);
+    ctx.translate(0, TOP);                 // everything below is in board coordinates
     for (let s = 0; s < 2; s++) drawSide(s);
     V.setOrigin(0);
     drawDivider();
@@ -708,26 +866,27 @@
     V.drawBackground(ctx);
     for (let s = 0; s < board.cfg.scales; s++) V.drawScale(ctx, s, view.tilt[s]);
 
-    const blackout = R.isDark(board);
+    const blackout = R.isDark({ darkUntil: view.darkUntil, dropped: board.dropped });
     for (let col = 0; col < board.cols; col++) {
       const cy = V.animCupY(view.tilt[col >> 1], col);
       const stack = view.stacks[col];
       for (let row = 0; row < stack.length; row++) {
         stack[row].darkNow = blackout || (stack[row].dark || 0) > board.dropped;
         let sc = 1;
-        if (anim && anim.ev.side === side && (anim.ev.type === 'clear' || anim.ev.type === 'blast')) {
+        const anim = anims[side];
+        if (anim && (anim.ev.type === 'clear' || anim.ev.type === 'blast')) {
           if (anim.ev.cells.some((c) => c.col === col && c.row === row)) sc = 1 - anim.t * 0.85;
         }
-        if (anim && anim.ev.side === side && anim.ev.type === 'merge' &&
-            anim.ev.col === col && anim.ev.rows.indexOf(row) >= 0) {
+        if (anim && anim.ev.type === 'merge' && anim.ev.col === col && anim.ev.rows.indexOf(row) >= 0) {
           sc = 1 - anim.t * 0.6;
         }
         V.drawMarble(ctx, stack[row], V.colX(col), V.rowY(cy, row), sc, K);
       }
     }
 
+    // Seals, totals and defeat follow what is on screen, not the finished board.
     for (let c = 0; c < board.cols; c++) {
-      if (!R.isBlocked(board, c)) continue;
+      if (!R.isBlocked(view, c)) continue;
       const x = V.colX(c);
       ctx.fillStyle = 'rgba(255,84,112,.13)';
       ctx.fillRect(x - G.pitch / 2 + 2, G.ceilingY, G.pitch - 4, G.railY - G.ceilingY);
@@ -743,16 +902,21 @@
       ctx.fillText('SEALED', x, G.ceilingY + 16);
     }
 
-    V.drawDepot(ctx, board.depot, K, board.over ? -1 : cranes[side], board.cfg.depotDepth);
-    V.drawCrane(ctx, cranes[side], board.over ? null : board.held, K);
-    if (state === 'play' && !board.over) drawGhost(side);
+    V.drawDepot(ctx, board.depot, K, view.over ? -1 : cranes[side], board.cfg.depotDepth);
+    V.drawCrane(ctx, cranes[side], view.over ? null : board.held, K);
+    // Each side previews whenever its own board is at rest.
+    const idle = state === 'play' && !board.over && !busy(side) && !roundIsOver(boards, mode);
+    if (idle && !board.held) V.drawPickHint(ctx, cranes[side]);
+    if (idle) drawGhost(side);
 
     const weights = [], critical = [];
     for (let c = 0; c < board.cols; c++) {
-      weights.push(R.weightOf(board, c));
-      critical.push(view.stacks[c].length >= R.capacityOf(board, c));
+      let w = 0;
+      for (const m of view.stacks[c]) w += (m._disp || m).weight;
+      weights.push(w);
+      critical.push(view.stacks[c].length >= R.capacityAt(board, c, view.tiltTarget[c >> 1]));
     }
-    V.drawWeights(ctx, weights, board.tilt, critical);
+    V.drawWeights(ctx, weights, view.tiltTarget, critical);
 
     for (const p of particles[side]) {
       ctx.globalAlpha = Math.max(0, Math.min(1, p.life / p.max));
@@ -771,22 +935,34 @@
     }
     ctx.globalAlpha = 1;
 
-    drawNamePlate(side);
-    if (board.over) drawDefeated(side);
+    drawNamePlate(side, playOn && playOn.shown && playOn.side === side && !view.over);
+    if (view.over) drawDefeated(side);
     ctx.restore();
   }
 
-  function drawNamePlate(side) {
-    const b = boards[side];
-    const x = ORIGIN[side] + G.W / 2;
-    ctx.fillStyle = side === 0 ? 'rgba(120,190,255,.85)' : 'rgba(255,180,110,.85)';
-    ctx.font = '800 15px system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'top';
-    ctx.fillText(NAMES[side], x, 6);
-    ctx.fillStyle = 'rgba(255,255,255,.55)';
-    ctx.font = '600 12px system-ui, sans-serif';
-    ctx.fillText(b.score + '   level ' + b.level, x, 24);
+  /** The survivor's countdown, on the board it belongs to, under the ceiling line. */
+  /* One line in the strip above the board: name, score and level, and during
+     a Competition play-on how many drops the survivor has left. */
+  function drawNamePlate(side, counting) {
+    const b = views[side];                   // the score the player has seen so far
+    const n = counting ? Math.max(0, playOn.left) : 0;
+    const parts = [
+      [NAMES[side], '800 15px system-ui, sans-serif', side === 0 ? 'rgba(120,190,255,.95)' : 'rgba(255,180,110,.95)'],
+      [b.score + '  \u00b7  level ' + b.level, '600 13px system-ui, sans-serif', 'rgba(255,255,255,.62)']
+    ];
+    if (counting) parts.push([n + (n === 1 ? ' drop left' : ' drops left'), '800 15px system-ui, sans-serif', '#ffd775']);
+    const GAP_X = 18;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    let w = GAP_X * (parts.length - 1);
+    for (const p of parts) { ctx.font = p[1]; p[3] = ctx.measureText(p[0]).width; w += p[3]; }
+    let x = ORIGIN[side] + (G.W - w) / 2;
+    for (const p of parts) {
+      ctx.font = p[1];
+      ctx.fillStyle = p[2];
+      ctx.fillText(p[0], x, -TOP / 2 + 3);
+      x += p[3] + GAP_X;
+    }
   }
 
   function drawDefeated(side) {
@@ -832,10 +1008,22 @@
   /* ---------- the flying marble ---------- */
 
   function drawFlying() {
-    if (!anim) return;
+    for (let s = 0; s < 2; s++) {
+      if (anims[s]) drawFlight(anims[s]);
+      // A throw that has finished crossing but whose board is still busy with
+      // something else hangs in the lane above its column until it can fall.
+      const head = queues[s][0];
+      if (head && head.type === 'land' && head._wait && head._wait.done) {
+        V.setOrigin(0);
+        V.drawMarble(ctx, head.marble, xOf(s, head.col), TRAVEL_LANE, 1, K);
+      }
+    }
+  }
+
+  function drawFlight(anim) {
     const ev = anim.ev;
     const t = Math.min(1, anim.t);
-    const lane = G.ceilingY + 2;
+    const lane = TRAVEL_LANE;
 
     if (ev.type === 'land') {
       const s = ev.side;
@@ -971,27 +1159,33 @@
 
   /* ---------- readouts ---------- */
 
-  const lamps = (b) => '\u25cf'.repeat(b.bonus) + '\u25cb'.repeat(b.cfg.bonusMax - b.bonus) + ' x' + b.bonus;
+  /* Clamped: tickBonus can report bonusMax + 1 in the frame a clear lights the
+     lamps (bonusUntil - now comes out a hair over the window in floating point),
+     and repeat() with a negative count threw inside update(). */
+  const lamps = (b) => {
+    const n = Math.max(1, Math.min(b.cfg.bonusMax, b.bonus));
+    return '\u25cf'.repeat(n) + '\u25cb'.repeat(b.cfg.bonusMax - n) + ' x' + n;
+  };
 
   function updateHud() {
     Shell.readouts([
-      { label: 'P1 score', value: boards[0].score, accent: true },
+      { label: 'P1 score', value: views[0].score, accent: true },
       { label: 'P1 bonus', value: lamps(boards[0]), accent: boards[0].bonus > 1 },
       { label: 'P1 joker in', value: R.jokerIn(boards[0]) },
       { label: 'Rounds', value: wins[0] + ' - ' + wins[1] },
       { label: 'P2 joker in', value: R.jokerIn(boards[1]) },
       { label: 'P2 bonus', value: lamps(boards[1]), accent: boards[1].bonus > 1 },
-      { label: 'P2 score', value: boards[1].score, accent: true }
+      { label: 'P2 score', value: views[1].score, accent: true }
     ]);
-    Shell.status(MODES[mode].name,
-      playOn ? NAMES[playOn.side] + ' plays on: ' + Math.max(0, playOn.left) + ' drops left' : MODES[mode].goal);
+    Shell.status(MODES[mode].name, playOn && playOn.shown
+      ? NAMES[playOn.side] + ' plays on: ' + Math.max(0, playOn.left) + ' drops left' : MODES[mode].goal);
   }
 
   /* ---------- round and match ---------- */
 
   function roundOver() {
     state = 'over';
-    clearMatch();
+    for (let s = 0; s < 2; s++) { views[s].over = boards[s].over; views[s].score = boards[s].score; views[s].level = boards[s].level; }
     // Arcade is survival: the one still standing wins, and a double death goes
     // to the score. Competition is the manual's scoring race: whoever fell over,
     // the higher score takes the round.
@@ -1001,6 +1195,7 @@
     if (mode === 'competition' || (dead[0] && dead[1])) winner = byScore();
     else winner = dead[0] ? 1 : 0;
     if (winner >= 0) wins[winner]++;
+    saveTally();                             // the match score survives a refresh
     updateHud();
 
     Shell.gameOverCard({
@@ -1024,17 +1219,23 @@
     // An interrupted match becomes the backdrop as well as the offer, so both
     // players can see it really is still there before choosing to go back to it.
     menuSave = loadMatch();
-    if (menuSave) { boards = menuSave.boards; mode = menuSave.mode; }
+    if (menuSave) mode = menuSave.mode;
+    if (menuSave && menuSave.boards) boards = menuSave.boards;
     else {
       boards = R.link(R.makeBoard({}, 1), R.makeBoard({}, 2), MODES[mode].attack);
       applyMode(boards, mode);
     }
     views = boards.map(viewFrom);
+    queues = [[], []]; anims = [null, null]; pending = [false, false];
+    playOn = (menuSave && menuSave.playOn) || null;   // not the last round's countdown
     ghostCache = [null, null];
     Shell.status('', '');
     Shell.readouts([{ label: 'Mode', value: MODES[mode].name }]);
 
-    const detail = menuSave
+    const detail = menuSave && menuSave.tallyOnly
+      ? `<div class="rowBetween"><span>Rounds won</span><b style="color:var(--text)">${menuSave.wins[0]} - ${menuSave.wins[1]}</b></div>
+         <p class="tag" style="margin:6px 0 0">${MODES[mode].name}. The next round starts fresh.</p>`
+      : menuSave
       ? `<div class="rowBetween"><span>Rounds won</span><b style="color:var(--text)">${menuSave.wins[0]} - ${menuSave.wins[1]}</b></div>
          <div class="rowBetween"><span>${NAMES[0]}</span><b style="color:var(--text)">${boards[0].score} &middot; ${boards[0].dropped} dropped</b></div>
          <div class="rowBetween"><span>${NAMES[1]}</span><b style="color:var(--text)">${boards[1].score} &middot; ${boards[1].dropped} dropped</b></div>`
@@ -1055,7 +1256,7 @@
 
     Shell.startCard({
       blurb: menuSave
-        ? 'Your match is still here. The same marbles are still coming.'
+        ? (menuSave.tallyOnly ? 'Your match is still here, between rounds.' : 'Your match is still here. The same marbles are still coming.')
         : 'Two boards, one ring. Tip your see-saws hard enough and your marbles fly into the other field.',
       extra: detail,
       buttons: buttons
@@ -1071,8 +1272,11 @@
     howto: () => Shell.showRules(),
     closeRef: () => {
       if (refCameFromMenu) { showMenu(); return; }     // opened from the menu: go back to it, not to a stranded board
-      Shell.hide();
       if (!refWasPaused) Loop.resume();
+      // Back to whatever card was open - the round result, the pause card, a
+      // result hidden to look at the board - paused or not exactly as it was.
+      if (refReturn) { Shell.overlay(refReturn); refReturn = null; return; }
+      Shell.hide();
     },
     switchMode: () => {
       if (menuSave && !switchConfirmed) {
@@ -1094,14 +1298,20 @@
      arsenal is the half that matters most. */
   let refWasPaused = false;
   let refCameFromMenu = false;
+  let refReturn = null;
   let switchConfirmed = false;
 
   function showReference() {
+    // Pressed again while its own card is up: it would return to itself, paused.
+    if (Shell.isOpen() && Shell.els.overlayInner.querySelector('[data-act="closeRef"]')) return;
     refCameFromMenu = (state === 'menu');
+    // Over the round-over card this used to leave no card and no working key.
+    refReturn = refCameFromMenu ? null
+      : (Shell._peekHtml || (Shell.isOpen() ? Shell.els.overlayInner.innerHTML : null));
     refWasPaused = Loop.paused;
     if (!refWasPaused && !refCameFromMenu) Loop.pause();
     Shell.overlay(V.marbleCard(R, boards ? boards[0] : null, mode === 'arcade') +
-      '<div class="btnRow"><button class="primary" data-act="closeRef">Back</button></div></div>');
+      '<div class="btnRow"><button class="primary" data-act="closeRef" data-esc>Back</button></div></div>');
   }
 
   (function addReferenceButton() {
@@ -1112,15 +1322,16 @@
     Shell.els.tools.insertBefore(b, Shell.els.tools.firstChild);
   })();
 
-  /* A match is not saved, but it is long enough that losing it to a stray
-     keystroke would sting. */
+  /* A match is saved, but an accidental refresh still asks first; leaving on
+     purpose through the back links does not. */
   let leavingOnPurpose = false;
   document.addEventListener('click', (e) => {
     if (e.target.closest && e.target.closest('a.back')) leavingOnPurpose = true;
   }, true);
 
   window.addEventListener('beforeunload', (e) => {
-    if (state !== 'play' && state !== 'anim') return;
+    if (state !== 'play') return;
+    saveMatch();
     if (leavingOnPurpose) return;
     e.preventDefault();
     e.returnValue = '';
@@ -1131,31 +1342,34 @@
   showMenu();
 
   window.EasyTiltVersus = {
-    get state() { return state; },
+    // 'anim' while either board is still moving, for harnesses written before
+    // the two boards had a queue each.
+    get state() { return state === 'play' && (busy(0) || busy(1)) ? 'anim' : state; },
     boards: () => boards,
     views: () => views,
     rules: R,
-    newRound, dropFor, moveCrane,
+    newRound, dropFor, moveCrane, busy,
+    pending: () => pending.slice(),
     setCrane(side, c) { cranes[side] = c; ghostCache[side] = null; },
     cranes: () => cranes.slice(),
     get mode() { return mode; },
     setMode(m) { mode = m; },
+    /* Play both queues instantly, landings still waiting for their launches,
+       and end exactly as real play does: settle, save, buffered presses. */
     flush() {
       let guard = 0;
-      while ((anim || queue.length) && guard++ < 3000) {
-        if (anim) { completeEvent(anim.ev); anim = null; }
-        if (queue.length) {
-          const ev = queue.shift();
-          if (DUR[ev.type] == null) { console.warn('Easy Tilt Versus: no handler for "' + ev.type + '"'); resyncViews(); }
-          beginEvent(ev); completeEvent(ev);
+      while ((busy(0) || busy(1)) && guard++ < 20000) {
+        for (let s = 0; s < 2; s++) {
+          if (anims[s]) { const ev = anims[s].ev; anims[s] = null; completeEvent(ev); }
+          while (queues[s].length && !(queues[s][0]._wait && !queues[s][0]._wait.done)) {
+            const ev = queues[s].shift();
+            if (DUR[ev.type] == null) { console.warn('Easy Tilt Versus: no handler for "' + ev.type + '"'); resyncView(s); }
+            beginEvent(ev); completeEvent(ev);
+          }
+          for (let i = 0; i < views[s].tiltTarget.length; i++) views[s].tilt[i] = views[s].tiltTarget[i];
+          if (!busy(s)) settle(s);
         }
       }
-      anim = null; queue = [];
-      for (let s = 0; s < 2; s++) {
-        for (let i = 0; i < views[s].tiltTarget.length; i++) views[s].tilt[i] = views[s].tiltTarget[i];
-      }
-      if (roundIsOver(boards, mode)) { if (state !== 'over') roundOver(); }
-      else { state = 'play'; updateHud(); saveMatch(); }
     }
   };
 })();

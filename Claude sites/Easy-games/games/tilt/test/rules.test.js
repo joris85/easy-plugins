@@ -1869,6 +1869,92 @@ console.log('\n== VERSUS REVIEW: the arsenal, fixed ==');
   check('nor previewed', R.predictDrop(z, 4, M(z, 1, 1)), null);
 }
 
+console.log('\n== VERSUS AUDIT 2: dead boards, armed stones, sealed scatter ==');
+{
+  // An eliminated board catches a throw and does nothing else: no extras, no
+  // clears, no points. A dormant Bomb there used to go off and score.
+  const [a, z] = R.link(B({}, 3), B({}, 4), K.HEART);
+  const bomb = M(z, 0, 0, K.BOMB); bomb.armed = true;
+  z.stacks[2].push(bomb);
+  z.over = true;
+  a.stacks[6].push(M(a, 5, 1), M(a, 4, 1));
+  R.refreshTilt(a, 3);
+  const before = z.score;
+  const ev = R.dropMarble(a, 7, M(a, 6, 5));      // throws 3 right: z column 1
+  const onZ = ev.filter((e) => e.side === 1).map((e) => e.type);
+  check('the throw still reaches the eliminated board', onZ, ['land']);
+  check('and scores nothing there', z.score, before);
+  // Land it straight on the bomb too.
+  const ev2 = []; R.landMarble(z, 2, M(z, 1, 1), ev2, { flown: new Set(), depth: 1, guard: 0 }, true);
+  check('a dormant bomb on a dead board stays dormant', ev2.map((e) => e.type), ['land']);
+}
+{
+  // A Stonemaker turning an armed Bomb to stone disarms it.
+  const z = B({}, 4);
+  const bomb = M(z, 0, 0, K.BOMB); bomb.armed = true;
+  z.stacks[1].push(bomb, M(z, 2, 1));
+  R.convertTo(z, [{ col: 1, row: 0 }], K.STONE, [], null);
+  check('the bomb is a stone now', bomb.kind, K.STONE);
+  check('and disarmed', !!bomb.armed, false);
+  const ev = R.dropMarble(z, 1, M(z, 3, 1));
+  ok('a stone never explodes', !ev.some((e) => e.type === 'blast'), types(ev).join(','));
+}
+{
+  // A Twister never scatters into a column a Blocker has sealed.
+  let into = 0;
+  for (let t = 0; t < 300; t++) {
+    const [a, z] = R.link(B({}, 3), B({}, 4 + t), K.STONE);
+    const b1 = M(a, 0, 0, K.BLOCKER); b1.crossed = true;
+    const b2 = M(a, 0, 0, K.BLOCKER); b2.crossed = true;
+    z.stacks[1].push(M(z, 0, 1), b2);
+    z.stacks[2].push(M(z, 2, 1), M(z, 1, 1), M(z, 0, 2));
+    z.stacks[4].push(b1);
+    z.stacks[5].push(M(z, 1, 1));
+    for (let s = 0; s < 4; s++) R.refreshTilt(z, s);
+    const tw = M(a, 0, 0, K.TWISTER); tw.crossed = true;
+    const pre = z.stacks.map((c) => c.slice());
+    const ev = R.dropMarble(z, 1, tw);
+    const t2 = ev.find((e) => e.type === 'twister');
+    if (!t2) continue;
+    // Replay the scatter forwards from the scooped board, asking at each
+    // landing whether its column was sealed at that moment.
+    const stacks = pre.map((c) => c.slice());
+    stacks[1] = [tw];
+    for (const l of t2.landed) {
+      if (R.isBlocked({ stacks, cols: 8 }, l.col)) { into++; break; }
+      stacks[l.col].push(l.marble);
+    }
+  }
+  check('no scattered marble lands in a sealed column (300 seeds)', into, 0);
+}
+{
+  // A Leveller's change carries a weight but no colour or kind: the "before"
+  // the controller holds must be completable from the marble itself.
+  const [a, z] = R.link(B({}, 3), B({}, 4), K.STONE);
+  z.stacks[2].push(M(z, 0, 3), M(z, 1, 4));
+  for (let s = 0; s < 4; s++) R.refreshTilt(z, s);
+  const lv = M(a, 0, 0, K.LEVELLER); lv.crossed = true;
+  const ev = [];
+  R.landMarble(z, 2, lv, ev, { flown: new Set(), depth: 1, guard: 0 }, true);
+  const l0 = ev.find((e) => e.type === 'level0');
+  ok('a Leveller reports what it changed', !!l0 && l0.before.length === 2);
+  check('as weights only', l0.before.map((b) => [b.weight, b.colour === undefined, b.kind === undefined]), [[3, true, true], [4, true, true]]);
+}
+
+console.log('\n== the lamps never count past the last one ==');
+{
+  // In the frame a clear lights the lamps, rounding can leave a hair more than
+  // the whole window remaining. The ceiling then said five lamps of four, and
+  // the single-player readout threw on a negative repeat.
+  const b = B({});
+  b.bonus = 1;
+  b.bonusUntil = 100 + b.cfg.bonusWindow;
+  R.tickBonus(b, 100 - 1e-9);
+  check('a hair over the full window is still the full row', b.bonus, b.cfg.bonusMax);
+  R.tickBonus(b, 100 + b.cfg.bonusWindow + 1);
+  check('and it still runs down to one', b.bonus, 1);
+}
+
 console.log('\n' + (fail === 0 ? 'ALL ' + pass + ' CHECKS PASSED' : pass + ' passed, ' + fail + ' FAILED'));
 /* Set the code and let node finish on its own, rather than process.exit().
    These suites load a plain browser script with an indirect (0, eval), and on

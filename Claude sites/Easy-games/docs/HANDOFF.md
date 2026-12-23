@@ -210,6 +210,58 @@ Not done: Tilt Versus on a phone (two 8-column boards side by side for two
 players on one keyboard; there is no sensible phone form of it yet).
 Solitaire's phone layout was called roomy but it works.
 
+## Easy Tilt round, 2026-11-21 to 2026-12-23
+
+Solo and Versus were each play-tested in the browser (Sonnet) and audited by
+code and simulation (Opus: 4.27M solo drops, then 1M Versus drops through the
+real controller). The engine came through clean both times; the work was in
+the controllers. Commits `7c2a8f4f` (solo) and the one after it (Versus).
+
+- **Versus runs one animation queue per side.** There used to be one queue and
+  one `state = 'anim'` for both players, and player one was always served
+  first: with both tapping four times a second player two got 0 drops to 16.
+  Now a press waits only while that player's OWN board is moving, an incoming
+  throw included; a crossed `land` waits for its `launch` (`_gate` / `_wait`).
+  Measured after: 42 and 41 drops in 12 s. `EasyTiltVersus.state` still
+  reports `'anim'` for old harnesses; the real test is `busy(side)`.
+- Both games: one press is one drop (`e.repeat` ignored), a held arrow stops
+  at the wall, R asks first, a buffered drop is refused if the preview says it
+  overloads, a press during an animation plays the rest at double speed, falls
+  and throws are timed by distance, the lamps run on `Loop.time`.
+- Display holds are looked up in the picture on screen (and in what is still
+  queued), and carry weight as well as colour.
+- Marbles returns to whatever card was open; pressed twice it does nothing.
+- Engine, three hunks, each with a test that fails without it: a board that is
+  out no longer runs extras, clears or scoring when a marble lands on it;
+  `convertTo` always disarms; the Twister never drops into a sealed column.
+  Also `tickBonus` is clamped (rounding could light a fifth lamp of four).
+- Versus draws name, score, level and the play-on countdown in a 30px strip
+  above the boards (`TOP`); they used to sit on the depot marbles.
+
+**To test any of this in the built-in browser** the pane must be driven on a
+virtual clock, because a hidden pane draws about three frames a second:
+cancel `Loop._raf`, replace `requestAnimationFrame` with a no-op, and call
+`Loop._frame(t)` with `t` advancing 1000/60 ms. A screenshot fires a
+visibility change that opens the Pause card; define `document.hidden` as
+false first. Real on-screen smoothness is therefore still unjudged.
+
+**Rule questions for Joris, not applied** (numbers from the Versus audit):
+1. Competition is still "survivor wins": 88 to 98% of rounds, because of the
+   50-drop play-on. With 0 to 10 play-on drops it would be 59 to 72%.
+2. Only 4 to 10% of Arcade weapons earned are ever delivered, since they have
+   to be catapulted across. About 6% of rounds are decided by one.
+3. A weapon that fizzles on an empty pan stays live and can be thrown back at
+   the player who earned it.
+4. A board that is out still catches throws (it no longer scores from them).
+5. There is no "first to N" and no match-over card; rounds just count up.
+6. Solo: an overload is judged before the merge or clear the landing causes,
+   which ends about 2% of games on a board that looks legal afterwards.
+7. Solo: blue and purple are indistinguishable under red-green colour
+   blindness, and both are on the board from level 7.
+
+Not yet re-tested in this pass: every game other than Tilt. Puck, Pong and
+Volley were next (Puck's CPU is the known weak spot).
+
 ## Open items
 
 1. **Nobody has judged how Swing FEELS.** Everything is verified correct;

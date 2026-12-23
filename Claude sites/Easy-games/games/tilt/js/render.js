@@ -241,10 +241,10 @@ const TiltRender = (function () {
       ['basic',  'Always in play', ''],
       ['level',  'Arriving as the levels climb',
        'Every one of these needs to land on top of something. Dropped into an empty pan it does nothing and lies there taking up a slot, until a see-saw throws it somewhere it can work.'],
-      ['arcade', versus ? 'The arsenal - earned by clearing' : 'The arsenal - two player games only',
+      ['arcade', versus ? 'The arsenal - earned by clearing' : 'The arsenal - two player Arcade mode only',
        versus
          ? 'Clear an ODD number of marbles and you earn something useful. Clear an EVEN number and you earn one of these, which does nothing in your own field. You have to catapult it into theirs.'
-         : 'These only exist in a two player match, where they are earned by clearing and thrown at the other player.']
+         : 'These only exist in the two player Arcade mode, where they are earned by clearing and thrown at the other player.']
     ];
 
     let html = '<p class="tag" style="margin:0 0 4px">A special is <b>weightless</b> and carries a <b>symbol</b> instead of a number. ' +

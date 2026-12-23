@@ -734,6 +734,11 @@ const TiltRules = (function () {
     emit(events, board, { type: 'land', col, row: board.stacks[col].length, marble, chain: ctx.depth, flown: !!flown });
     board.stacks[col].push(marble);
 
+    // A board that is already out only catches what is thrown at it. Running
+    // extras, clears and merges there scored points for an eliminated player
+    // in Competition, where the round is decided on points.
+    if (board.over) return;
+
     // Anything arriving in this pan sets off a Bomb that was ALREADY lying
     // dormant in it. Snapshot before the extra acts: a Colour Bomb lays fresh
     // mines in this same column, and firing one of those immediately turned
@@ -1107,7 +1112,9 @@ const TiltRules = (function () {
       before.push({ id: m.id, kind: m.kind, colour: m.colour, weight: m.weight });
       m.kind = kind;
       m.weight = 0;                     // everything convertible to is weightless
-      if (kind === KIND.BOMB) m.armed = false;
+      // Always disarm: an armed Bomb turned to Stone kept its fuse and went off.
+      // Colour Bomb arms its new Bombs itself, afterwards.
+      m.armed = false;
       done.push(c);
     }
     if (done.length) emit(events, board, { type: 'jokerise', cells: done, before });
@@ -1433,7 +1440,8 @@ const TiltRules = (function () {
           let best = Math.floor(board.rng() * board.cols);
           for (let n = 0; n < board.cols; n++) {
             const c = (best + n) % board.cols;
-            if (board.stacks[c].length < capacityOf(board, c)) { best = c; break; }
+            // A sealed column takes nothing, scattered or not.
+            if (board.stacks[c].length < capacityOf(board, c) && !isBlocked(board, c)) { best = c; break; }
           }
           board.stacks[best].push(t.marble);
           landed.push({ col: best, row: board.stacks[best].length - 1, marble: t.marble });
@@ -1577,7 +1585,10 @@ const TiltRules = (function () {
   function tickBonus(board, now) {
     if (now == null || board.bonusUntil == null) return false;
     const remaining = board.bonusUntil - now;
-    const lit = remaining <= 0 ? 1 : 1 + Math.ceil((board.cfg.bonusMax - 1) * remaining / board.cfg.bonusWindow);
+    // Clamped: in the frame a clear lights the lamps, rounding can leave a hair
+    // more than the whole window remaining, and the ceiling then counted five.
+    const lit = remaining <= 0 ? 1
+      : Math.min(board.cfg.bonusMax, 1 + Math.ceil((board.cfg.bonusMax - 1) * remaining / board.cfg.bonusWindow));
     if (remaining <= 0) board.bonusUntil = null;
     if (lit === board.bonus) return false;
     board.bonus = lit;

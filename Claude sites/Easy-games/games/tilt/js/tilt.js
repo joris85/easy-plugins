@@ -1046,6 +1046,9 @@
   const REFERENCE = V.MARBLE_INFO.map((r) => [r[0], r[1], r[3], r[2]]);
 
   function showReference() {
+    // Pressed again while its own card is up: it would return to itself and
+    // then close with the game still paused and no card left.
+    if (Shell.isOpen() && Shell.els.overlayInner.querySelector('[data-act="closeRef"]')) return;
     refCameFromMenu = (state === 'menu');
     const wasPaused = Loop.paused;
     // Whatever card is up comes back afterwards. Opened over the game-over
