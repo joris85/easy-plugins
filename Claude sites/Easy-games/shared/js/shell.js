@@ -176,6 +176,9 @@ const Shell = {
 
   togglePause() {
     if (!Loop.running) return;
+    // With the result card stepped aside, Escape or Pause brings it back. A
+    // pause card here replaced it for good: no Play again, no Menu.
+    if (this._peekHtml) { this._unpeek(); return; }
     if (Loop.paused) {
       // Only the pause card may be dismissed this way.
       if (this._pauseOpen) { this.hide(); this._pauseOpen = false; Loop.resume(); }
@@ -306,7 +309,7 @@ const Shell = {
   gameOverCard(opts) {
     const btns = (opts.buttons || [{ label: 'Play again', act: 'start', primary: true }])
       .map((b) => `<button class="${b.primary ? 'primary' : ''}" data-act="${b.act}">${b.label}</button>`).join('');
-    const bestLine = opts.best == null ? '' :
+    const bestLine = opts.best == null || String(opts.best).startsWith('--') ? '' :      // no best yet: say nothing
       `<div class="rowBetween"><span>Your best</span><b style="color:var(--text)">${opts.best}</b></div>`;
     this.overlay(`<div class="card">
       <h2>${opts.title || 'Game over'}</h2>
@@ -378,6 +381,17 @@ const Shell = {
     void el.offsetWidth;      // restart the animation
     el.classList.add('show');
     return this;
+  },
+
+  /** R in the middle of a game asks first; a second press within 2.5 s restarts. */
+  askRestart(midGame, restart) {
+    if (midGame && !(Loop.time - this._restartAsked < 2.5)) {
+      this._restartAsked = Loop.time;
+      this.banner('Press R again to restart');
+      return;
+    }
+    this._restartAsked = undefined;
+    restart();
   },
 
   foot(html) { this.els.foot.innerHTML = html; return this; },
