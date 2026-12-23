@@ -259,8 +259,64 @@ false first. Real on-screen smoothness is therefore still unjudged.
 7. Solo: blue and purple are indistinguishable under red-green colour
    blindness, and both are on the board from level 7.
 
-Not yet re-tested in this pass: every game other than Tilt. Puck, Pong and
-Volley were next (Puck's CPU is the known weak spot).
+Not yet re-tested in that pass: every game other than Tilt. Puck, Pong and
+Volley followed, see the next section.
+
+## Puck, Pong and Volley round, 2026-12-23
+
+One browser tester (Sonnet) and one simulator review (Opus), then fixes by hand.
+
+- **The simulator is kept**, in `tools/sim/`. It loads the real game files
+  against stubs for the shell, input, touch, loop and sound, and plays them
+  with model players at any frame rate. `node tools/sim/harness.js` is the
+  self-check; `puck.js`, `pong.js` and `volley.js` print win rate, goals, match
+  length and the longest time without a point per level and model
+  (`--n= --hz= --seed= --model=`); `states.js` is 40 pass/fail checks;
+  `puck-inv.js` and `vforce.js` are the physics invariants. A new game file
+  needs only a hook object like `window.EasyPuck` to be added to it.
+- **Stuck balls were the main defect.** Puck: a mallet pressing the puck
+  against a wall, a corner or the other mallet kept it inside the mallet for
+  good. Now the mallet gives way and the puck squirts out sideways
+  (`hitMallet`), and "at rest" is measured by distance travelled, not speed.
+  Volley: a ball wedged between a blob and its wall, or the net below the tape,
+  pops up and back over the blob; a ball already leaving a blob is not
+  reflected back into it; the CPU jumps when the ball comes to rest on its
+  head. Longest point in 1,000 simulated matches: 93 s, was "never ends" in
+  about a quarter of them.
+- **Puck's dragged mallet had no speed** (the previous position was read after
+  the pointer had already moved it), so a thumb or a mouse could only nudge.
+  It now sweeps across the frame's physics steps, and what a drag can pass on
+  is capped at 1200 px/s.
+- **Puck CPU rewritten** (`cpuMove`): guards the goal during the serve and
+  when the puck is out of reach, goes round a puck that is behind it, blocks
+  shots at the predicted spot, otherwise lines up and drives at the corner the
+  human leaves open. Own goals "by its own doing" fell from about 2 per match
+  to 0.1. Against the `casual` model (250 ms reaction, misjudges by up to
+  80 px) the human wins 94 / 58 / 35 % on Easy / Normal / Hard. Against a
+  frame-perfect player every level is still a walkover: a mallet covers most
+  of the goal, and no CPU tried could beat that without endless 0-0 games.
+  The bands rest on one model, not on people.
+- **Volley CPU** has one strength: it beats a player who never jumps 11-0 and
+  loses about two matches in three to one who moves to the ball and jumps.
+  Its landing prediction is still 36 px off while the ball is on the far side
+  (the net clamp in `cpuIntent` runs too early). Fixing it was measured and
+  made the CPU no stronger, so it was left.
+- **Pong** needed no re-tune. Evenly matched games on Hard run about eight
+  minutes; `ballGain` 22 to 28 would shorten them to under seven.
+- **Shared changes, all games.** `Shell.askRestart(midGame, restart)` is the
+  ask-first R, for any game to use. With the result card hidden, Escape or
+  Pause brings it back instead of replacing it with a pause card. A best of
+  "--" prints no "Your best" line. On a phone (or any window under 600 px
+  wide or 520 px high) a card covers the whole screen instead of scrolling
+  inside a stage shorter than itself, and card buttons are 44 px on a touch
+  screen. Card rows have space under their text. Pong has a pad per player on
+  a phone, and the two-player pads fit the margins of a phone held sideways.
+- **Not done:** toolbar buttons are still 29 px high on a phone (growing them
+  needs the height budget of all 27 games re-swept); Puck on a phone held
+  sideways is a 100 px table; nobody has played any of this by hand.
+- **For Joris to decide:** difficulty levels for Volley; a touch limit in
+  Volley; faster Pong; whether Puck's Hard should be made harder still once
+  he has played it.
 
 ## Open items
 
