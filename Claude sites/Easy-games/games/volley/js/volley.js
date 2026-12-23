@@ -48,18 +48,20 @@
     width: W, height: H, max: 800, pad: 250,
     tools: ['sound', 'pause', 'help'],
     foot: Touch.available
-      ? 'Against the CPU the buttons are yours &middot; for two players each takes one side of the buttons &middot; first to 11'
-      : 'Left player <b>A</b> <b>D</b> and <b>W</b> &middot; right player <b>arrows</b> &middot; first to ' + 11,
+      ? 'Against the CPU the buttons are yours &middot; for two players each takes one side of the buttons &middot; first to 11, win by two'
+      : 'Left player <b>A</b> <b>D</b> and <b>W</b> &middot; right player <b>arrows</b> &middot; first to 11, win by two',
     rules: `
       <ul>
-        <li>Do not let the ball land on your side. First to ${CFG.target} wins.</li>
+        <li>Do not let the ball land on your side. First to ${CFG.target}, and you must win by two.</li>
         <li>You are a semicircle, so <b>where</b> the ball hits you decides the angle.
             Catch it off your shoulder to send it long, off the top to send it high.</li>
         <li>Running into the ball adds some of your own speed to it. Standing still
             gives a soft return.</li>
         <li>You cannot cross the net, and neither can the ball go through it.</li>
         <li>Whoever lost the last point serves the next one.</li>
-      </ul>`
+      </ul>
+      <p><b>Keys:</b> left player <b>A</b> <b>D</b> to move and <b>W</b> to jump, right player
+         the <b>arrow keys</b>. <b>R</b> twice restarts, <b>Escape</b> pauses.</p>`
   });
 
   Input.init();
@@ -104,6 +106,14 @@
   /* ---------- simulation ---------- */
 
   function update(dt) {
+    for (let i = particles.length - 1; i >= 0; i--) {      // the last point's dust settles under the end card too
+      const q = particles[i];
+      q.life -= dt;
+      if (q.life <= 0) { particles.splice(i, 1); continue; }
+      q.vy += 900 * dt;
+      q.x += q.vx * dt;
+      q.y += q.vy * dt;
+    }
     if (state !== 'play' && state !== 'serve') return;
 
     if (state === 'serve') {
@@ -121,15 +131,6 @@
         stepBall(step);
         if (state !== 'play') break;
       }
-    }
-
-    for (let i = particles.length - 1; i >= 0; i--) {
-      const q = particles[i];
-      q.life -= dt;
-      if (q.life <= 0) { particles.splice(i, 1); continue; }
-      q.vy += 900 * dt;
-      q.x += q.vx * dt;
-      q.y += q.vy * dt;
     }
   }
 
@@ -153,18 +154,21 @@
       if (Touch.p2.held.a) jump = true;
     }
 
-    p.vx = d * CFG.speed;
-    p.x += p.vx * dt;
+    const x0 = p.x;
+    p.x += d * CFG.speed * dt;
 
     // Each player is locked to their own half, and cannot clip the net.
     const lo = p.i === 0 ? CFG.playerR : netX + CFG.netW / 2 + CFG.playerR;
     const hi = p.i === 0 ? netX - CFG.netW / 2 - CFG.playerR : W - CFG.playerR;
     p.x = clamp(p.x, lo, hi);
+    // Speed is what it really moved: pressed against the wall or the net it is
+    // not running into the ball.
+    p.vx = dt > 0 ? (p.x - x0) / dt : 0;
 
     if (jump && p.onGround) { p.vy = -CFG.jump; p.onGround = false; Sfx.tick(false); }
     if (!p.onGround) {
+      p.y += p.vy * dt + CFG.gravity * dt * dt / 2;     // exact, so a jump is the same height at any frame rate
       p.vy += CFG.gravity * dt;
-      p.y += p.vy * dt;
       if (p.y >= GROUND) { p.y = GROUND; p.vy = 0; p.onGround = true; }
     }
   }
@@ -194,7 +198,8 @@
     const capR = halfW + CFG.ballR;
 
     // Cap first: treat the top of the net as a circle.
-    const dx = ball.x - netX, dy = ball.y - netTop;
+    // A ball dropped dead centre balanced on the cap for ever; lean it one way.
+    const dx = (ball.x - netX) || (Math.random() < 0.5 ? -0.5 : 0.5), dy = ball.y - netTop;
     if (dy < 0 && Math.hypot(dx, dy) < capR) {
       const d = Math.hypot(dx, dy) || 0.001;
       const nx = dx / d, ny = dy / d;
@@ -222,17 +227,41 @@
     const d = Math.hypot(dx, dy);
     const minD = CFG.playerR + CFG.ballR;
     // Only the upper half of the blob exists.
-    if (d >= minD || dy > 0) return;
+    if (d >= minD || dy > 0) {
+      if (d > minD + 4) p.touching = false;      // really apart: the next hit is a new touch
+      return;
+    }
 
     const nx = dx / (d || 0.001), ny = dy / (d || 0.001);
     ball.x = p.x + nx * minD;
     ball.y = p.y + ny * minD;
 
+    // Wedged between the blob and its wall, or the blob and the net below the
+    // tape, the ball sat there for good: 1781 touches and no point. It pops up
+    // and back over the blob instead.
+    const wallX = p.i === 0 ? CFG.ballR : W - CFG.ballR;
+    const netSide = netX + (p.i === 0 ? -1 : 1) * (CFG.netW / 2 + CFG.ballR);
+    const pastWall = p.i === 0 ? ball.x < wallX : ball.x > wallX;
+    const pastNet = ball.y > netTop && (p.i === 0 ? ball.x > netSide : ball.x < netSide);
+    if (pastWall || pastNet) {
+      ball.x = pastWall ? wallX : netSide;
+      ball.vx = ((p.i === 0) === pastWall ? 1 : -1) * 170;
+      ball.vy = -430;
+      touched(p);
+      return;
+    }
+
+    // Already moving apart: reflecting it again would throw it back into the
+    // blob. That stuck the ball to a rising blob and counted one hit many times.
+    if ((ball.vx - p.vx) * nx + (ball.vy - p.vy) * ny >= 0) return;
+
     const incoming = Math.hypot(ball.vx, ball.vy);
 
     const dot = ball.vx * nx + ball.vy * ny;
-    ball.vx -= 2 * dot * nx;
-    ball.vy -= 2 * dot * ny;
+    if (dot < 0) {
+      ball.vx -= 2 * dot * nx;
+      ball.vy -= 2 * dot * ny;
+    }
 
     // Just under a perfect bounce. With restitution of exactly 1 a ball dropped
     // dead centre onto a motionless blob bounces to the same height forever and
@@ -257,6 +286,13 @@
     const sp = Math.hypot(ball.vx, ball.vy);
     if (sp > CFG.maxBall) { ball.vx = ball.vx / sp * CFG.maxBall; ball.vy = ball.vy / sp * CFG.maxBall; }
 
+    touched(p);
+  }
+
+  /** One contact is one touch, however many steps it lasts. */
+  function touched(p) {
+    if (p.touching) return;
+    p.touching = true;
     rally++;
     bestRally = Math.max(bestRally, rally);
     Sfx.place();
@@ -280,12 +316,13 @@
         life: 0.4 + Math.random() * 0.3, max: 0.7, size: 2 + Math.random() * 3, col: '#8f9cba'
       });
     }
-    updateHud();
     const other = players[1 - winner];
     if (players[winner].score >= CFG.target && players[winner].score - other.score >= 2) {
+      updateHud();
       over(players[winner]);
     } else {
       serve();
+      updateHud();          // after the serve, so the Rally box starts the point at 0
     }
   }
 
@@ -327,6 +364,9 @@
       targetX = clamp(x, netX + CFG.netW / 2 + CFG.playerR, W - CFG.playerR);
       const near = Math.abs(ball.x - p.x) < 110 && ball.y < GROUND - 90 && ball.y > 60;
       jump = near && ball.vy > -50;
+      // A ball that has come to rest on our head: shuffling under it balanced
+      // it there for fifteen minutes. Jump, and it is back in play.
+      if (p.touching && Math.hypot(ball.vx, ball.vy) < 60) jump = true;
     }
 
     const diff = targetX - p.x;
@@ -490,7 +530,8 @@
   mountTouch();
 
   window.addEventListener('keydown', (e) => {
-    if (e.code === 'KeyR' && state !== 'menu') start();
+    if (e.code === 'KeyR' && !e.repeat && state !== 'menu')
+      Shell.askRestart(state !== 'over' && players[0].score + players[1].score > 0, start);
   });
 
   Loop.start(update, draw, { pauseOnHide: false });
