@@ -307,15 +307,84 @@ const TiltRender = (function () {
 
   /* ---------- marbles ---------- */
 
-  /* One ring for every marble, sized to sit just outside the number plate.
-     Earlier builds gave each colour its own silhouette - circle, triangle,
-     square - as colour-blind redundancy. On a full board that read as a
-     diagram rather than a pile of marbles, so the ring is uniform now and the
-     high-contrast weight numeral carries the load instead. */
-  function drawRing(ctx, r) {
-    ctx.beginPath();
-    ctx.arc(0, 0, r * 0.78, 0, 6.283);
-    ctx.stroke();
+  /* Glass marbles. Each one is shaded pixel by pixel as a small sphere of
+     coloured glass with a paler ribbon twisting through it, once, into a
+     sprite; after that drawing a marble is one drawImage. Twelve swirls per
+     colour, picked by the marble's id, so a pile never shows a repeat pattern
+     and a marble keeps its own swirl for as long as it lives. */
+  const SWIRLS = 12;
+  const glassCache = new Map();
+  const hexRgb = (h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const mix3 = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  const sat = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+  const smooth = (a, b, v) => { const t = sat((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+
+  function hash3(x, y, z, s) {
+    let h = Math.imul(x, 374761393) ^ Math.imul(y, 668265263) ^ Math.imul(z, 1440662683) ^ Math.imul(s, 1274126177);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  }
+  function noise3(x, y, z, s) {
+    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+    let fx = x - ix, fy = y - iy, fz = z - iz;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); fz = fz * fz * (3 - 2 * fz);
+    const L = (p, q, t) => p + (q - p) * t;
+    const c = (dx, dy, dz) => hash3(ix + dx, iy + dy, iz + dz, s);
+    return L(L(L(c(0, 0, 0), c(1, 0, 0), fx), L(c(0, 1, 0), c(1, 1, 0), fx), fy),
+             L(L(c(0, 0, 1), c(1, 0, 1), fx), L(c(0, 1, 1), c(1, 1, 1), fx), fy), fz);
+  }
+  function fbm3(x, y, z, s) {
+    let v = 0, a = 0.5;
+    for (let i = 0; i < 4; i++) { v += a * noise3(x, y, z, s + i); x *= 2.03; y *= 2.03; z *= 2.03; a *= 0.5; }
+    return v / 0.9375;
+  }
+
+  const LIGHT = (() => { const v = [-0.48, -0.62, 0.62], n = Math.hypot(v[0], v[1], v[2]); return v.map((c) => c / n); })();
+
+  function glassSprite(colour, swirl) {
+    const key = colour * SWIRLS + swirl;
+    if (glassCache.has(key)) return glassCache.get(key);
+    const px = G.ballD * 2, seed = 100 + key;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = px;
+    const c = cv.getContext('2d');
+    const img = c.createImageData(px, px);
+    const col = COLOURS[colour];
+    const dark = hexRgb(col.dark), white = [255, 255, 255];
+    const glass = mix3(dark, hexRgb(col.base), 0.55), ribbon = mix3(hexRgb(col.light), white, 0.45);
+    // each marble is turned a different way
+    const ra = hash3(seed, 1, 2, 3) * 6.283, rb = hash3(seed, 4, 5, 6) * 6.283;
+    const ca = Math.cos(ra), sa = Math.sin(ra), cb = Math.cos(rb), sb = Math.sin(rb);
+    const hz = LIGHT[2] + 1, hn = Math.hypot(LIGHT[0], LIGHT[1], hz);
+
+    for (let j = 0; j < px; j++) {
+      for (let i = 0; i < px; i++) {
+        const u = (i + 0.5) / px * 2 - 1, v = (j + 0.5) / px * 2 - 1;
+        const d = Math.hypot(u, v);
+        if (d >= 1) continue;
+        const z = Math.sqrt(1 - d * d);
+        const x1 = u * ca - z * sa, z1 = u * sa + z * ca;
+        const y2 = v * cb - z1 * sb, z2 = v * sb + z1 * cb;
+        const facing = u * LIGHT[0] + v * LIGHT[1];
+        const diff = Math.max(0, facing + z * LIGHT[2]);
+        const ndh = Math.max(0, (u * LIGHT[0] + v * LIGHT[1] + z * hz) / hn);
+        const w = fbm3(x1 * 1.4, y2 * 1.4, z2 * 1.4, seed) * 5.5;
+        const vein = smooth(0.62, 0.96, Math.abs(Math.sin(x1 * 2.6 + w)));
+        // light that has passed through the glass glows on the far side
+        const through = Math.max(0, -facing) * (1 - z * 0.55);
+        const shade = (0.34 + 0.6 * diff + 0.55 * through) * (0.72 + 0.28 * smooth(0, 0.35, z));
+        const shine = sat(Math.pow(ndh, 46) * 1.15 + Math.pow(ndh, 8) * 0.12);
+        const body = mix3(glass, ribbon, vein * 0.85);
+        const o = (j * px + i) * 4;
+        img.data[o] = (body[0] * shade) * (1 - shine) + 255 * shine;
+        img.data[o + 1] = (body[1] * shade) * (1 - shine) + 255 * shine;
+        img.data[o + 2] = (body[2] * shade) * (1 - shine) + 255 * shine;
+        img.data[o + 3] = 255 * sat((1 - d) * px / 2);
+      }
+    }
+    c.putImageData(img, 0, 0);
+    glassCache.set(key, cv);
+    return cv;
   }
 
   /** One marble, at a given centre and scale. */
@@ -332,7 +401,7 @@ const TiltRender = (function () {
     // has lost the information, not the marble.
     if (m.darkNow) return drawDark(ctx, x, y, r);
 
-    const c = COLOURS[shown.colour % COLOURS.length];
+    const colour = shown.colour % COLOURS.length;
     const extra = shown.kind !== K.PLAIN;
 
     ctx.fillStyle = 'rgba(0,0,0,.35)';
@@ -340,59 +409,29 @@ const TiltRender = (function () {
     ctx.ellipse(x, y + r * 0.82, r * 0.82, r * 0.3, 0, 0, 6.283);
     ctx.fill();
 
-    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.12, x, y, r);
-    g.addColorStop(0, c.light);
-    g.addColorStop(0.55, c.base);
-    g.addColorStop(1, c.dark);
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, 6.283);
-    ctx.fill();
-
-    // The specular highlight goes on BEFORE the symbol, or it erases the
-    // upper-left of the very thing that carries the colour-blind information.
-    ctx.fillStyle = 'rgba(255,255,255,.5)';
-    ctx.beginPath();
-    ctx.ellipse(x - r * 0.34, y - r * 0.42, r * 0.24, r * 0.15, -0.6, 0, 6.283);
-    ctx.fill();
-
-    // A dark underlay beneath the white ring, so it stays visible on the pale
-    // colours where a white stroke alone would vanish.
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(10,14,22,.55)';
-    ctx.lineWidth = Math.max(2.6, r * 0.15);
-    drawRing(ctx, r);
-    ctx.strokeStyle = 'rgba(255,255,255,.95)';
-    ctx.lineWidth = Math.max(1.6, r * 0.09);
-    drawRing(ctx, r);
-    ctx.restore();
-
-    ctx.strokeStyle = 'rgba(0,0,0,.32)';
-    ctx.lineWidth = 1.6;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, 6.283);
-    ctx.stroke();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const swirl = ((m.id | 0) % SWIRLS + SWIRLS) % SWIRLS;
+    ctx.drawImage(glassSprite(colour, swirl), x - r, y - r, r * 2, r * 2);
 
     if (extra) drawExtraBadge(ctx, shown, x, y, r, K);
     else drawWeight(ctx, shown.weight == null ? m.weight : shown.weight, x, y, r);
   }
 
-  /** The numeral on a flat high-contrast plate, so it reads over any decoration. */
+  /** The numeral, painted straight onto the glass with a dark outline so it
+      reads over the pale ribbon as well as over the colour. */
   function drawWeight(ctx, weight, x, y, r) {
-    const pr = r * 0.46;
-    ctx.fillStyle = 'rgba(12,16,26,.72)';
-    ctx.beginPath();
-    ctx.arc(x, y, pr, 0, 6.283);
-    ctx.fill();
-    ctx.fillStyle = '#ffffff';
     const digits = String(weight).length;
-    const size = digits > 2 ? 0.46 : (digits > 1 ? 0.62 : 0.8);
-    ctx.font = '800 ' + (r * size).toFixed(1) + 'px system-ui, sans-serif';
+    const size = digits > 2 ? 0.6 : (digits > 1 ? 0.8 : 0.95);
+    ctx.font = '800 ' + (r * size).toFixed(1) + 'px Georgia, "Times New Roman", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(weight, x, y + 1);
+    ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(8,10,18,.88)';
+    ctx.lineWidth = Math.max(2.5, r * 0.2);
+    ctx.strokeText(weight, x, y + r * 0.06);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(weight, x, y + r * 0.06);
   }
 
   /* One glyph per kind. They are grouped so the families read at a glance:

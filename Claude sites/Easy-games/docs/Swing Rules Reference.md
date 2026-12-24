@@ -634,10 +634,14 @@ Deliberate departures:
   assumed much longer games; measured play in our version reaches about level 4,
   so that schedule would mean nobody ever saw a single extra. The **order** is
   the manual's; only the levels are compressed.
-- **Every marble wears the same plain ring.** An earlier build gave each colour
-  its own silhouette - circle, triangle, square - as colour-blind redundancy.
-  On a full board that read as a diagram rather than a pile of marbles, so the
-  high-contrast weight numeral carries that load alone now.
+- **The marbles are glass, with the number painted on.** An earlier build gave
+  each colour its own silhouette - circle, triangle, square - as colour-blind
+  redundancy. On a full board that read as a diagram rather than a pile of
+  marbles, so the weight numeral carries that load alone. Since 2026-12-24
+  (Joris's choice out of three try-outs) the smooth ball with a white ring and
+  a dark number plate is gone too: each marble is coloured glass with a paler
+  ribbon inside, twelve swirls per colour, shaded once into a sprite
+  (`glassSprite` in `render.js`). Our own design, not the original's artwork.
 - **The throw hints can be switched off.** The preview has two layers: the
   landing circle and the overload warning answer "is this move legal" and are
   always on; the hints showing which marble the tip will fling and where it ends
